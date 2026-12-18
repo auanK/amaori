@@ -1,0 +1,17 @@
+{
+    "name": "Sakura",
+    "palette": [
+        "#292630",
+        "#3A3443",
+        "#716078",
+        "#B29AB6",
+        "#EEE4EE"
+    ],
+    "foreground": "#FAF0F9",
+    "bar_opacity": 0.88,
+    "wallpaper": "local/sakura.png",
+    "focus": [
+        0.5,
+        0.5
+    ]
+}

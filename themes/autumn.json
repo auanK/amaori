@@ -1,0 +1,17 @@
+{
+    "name": "Autumn",
+    "palette": [
+        "#29251E",
+        "#363025",
+        "#736047",
+        "#BBA071",
+        "#E8D8BC"
+    ],
+    "foreground": "#F4EDDC",
+    "bar_opacity": 0.88,
+    "wallpaper": "local/autumn.png",
+    "focus": [
+        0.5,
+        0.5
+    ]
+}
