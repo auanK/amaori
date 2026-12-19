@@ -2,6 +2,7 @@
 #include "renderer.hpp"
 
 #include <SDL_image.h>
+#include <algorithm>
 #include <ctime>
 #include <map>
 #include <stdexcept>
@@ -83,17 +84,30 @@ void run(int scale, amaori::Desktop desktop) {
     std::map<SDL_JoystickID, Controller> controllers;
     Renderer renderer(canvas.get());
     bool dirty = true;
+    Action held = Action::None;
+    SDL_JoystickID pad = -1;
+    Uint8 button = 0;
+    Uint64 repeat = 0;
     auto last = std::time(nullptr);
     while (desktop.running) {
+        const auto ticks = SDL_GetTicks64();
+        if (held != Action::None && ticks >= repeat) {
+            desktop.handle(held);
+            repeat = ticks + 135;
+            dirty = true;
+        }
         auto now = std::time(nullptr);
-        if (dirty || now / 60 != last / 60) {
+        if (dirty || renderer.scrolling() || now / 60 != last / 60) {
             renderer.draw(desktop);
             SDL_RenderPresent(canvas.get());
             last = now;
             dirty = false;
         }
         SDL_Event event;
-        if (!SDL_WaitEventTimeout(&event, 1000))
+        int timeout = renderer.scrolling() ? 14 : 1000;
+        if (held != Action::None)
+            timeout = std::min(timeout, int(repeat - ticks));
+        if (!SDL_WaitEventTimeout(&event, timeout))
             continue;
         do {
             if (event.type == SDL_CONTROLLERDEVICEADDED) {
@@ -106,16 +120,47 @@ void run(int scale, amaori::Desktop desktop) {
                     controllers.emplace(id, std::move(controller));
                 }
             } else if (event.type == SDL_CONTROLLERDEVICEREMOVED) {
+                if (event.cdevice.which == pad)
+                    held = Action::None;
                 controllers.erase(event.cdevice.which);
+            } else if (event.type == SDL_CONTROLLERBUTTONUP) {
+                if (event.cbutton.which == pad &&
+                    event.cbutton.button == button)
+                    held = Action::None;
             } else if (event.type == SDL_WINDOWEVENT ||
                        event.type == SDL_RENDER_TARGETS_RESET) {
+                if (event.type == SDL_WINDOWEVENT &&
+                    event.window.event == SDL_WINDOWEVENT_FOCUS_LOST)
+                    held = Action::None;
                 dirty = true;
             } else if (event.type == SDL_RENDER_DEVICE_RESET) {
                 renderer = Renderer(canvas.get());
                 dirty = true;
+            } else if (event.type == SDL_MOUSEWHEEL && desktop.library) {
+                desktop.shelf().scroll(event.wheel.direction ==
+                                               SDL_MOUSEWHEEL_FLIPPED
+                                           ? -event.wheel.y
+                                           : event.wheel.y);
+                dirty = true;
+            } else if (event.type == SDL_MOUSEBUTTONDOWN) {
+                held = Action::None;
+                if (event.button.button == SDL_BUTTON_LEFT)
+                    renderer.click(desktop, event.button.x, event.button.y);
+                if (event.button.button == SDL_BUTTON_RIGHT && desktop.library)
+                    desktop.handle(Action::Back);
+                dirty = true;
             } else if (auto action = translate(event); action != Action::None) {
+                held = Action::None;
+                if (desktop.library && event.type == SDL_CONTROLLERBUTTONDOWN &&
+                    (action == Action::Up || action == Action::Down ||
+                     action == Action::Left || action == Action::Right)) {
+                    held = action;
+                    pad = event.cbutton.which;
+                    button = event.cbutton.button;
+                    repeat = SDL_GetTicks64() + 350;
+                }
 #ifdef _WIN32
-                if (action == Action::X)
+                if (action == Action::X && !desktop.library)
                     choose_wallpaper(
                         window.get(), renderer, desktop.portuguese);
                 else
@@ -137,7 +182,14 @@ int main(int argc, char** argv) {
                 scale = 2;
             else if (arg == "--pt-BR")
                 desktop.portuguese = true;
+            else if (arg == "--library" && i + 1 < argc) {
+                desktop.root = argv[++i];
+                desktop.handle(amaori::Action::Accept);
+            }
         }
+        if (!desktop.favorites.open("local/favorites.json"))
+            SDL_Log(
+                "Cannot load local/favorites.json. Using session favorites.");
         run(scale, std::move(desktop));
         return 0;
     } catch (const std::exception& error) {

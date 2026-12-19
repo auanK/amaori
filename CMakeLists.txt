@@ -18,11 +18,12 @@ find_package(SDL2_image CONFIG REQUIRED)
 find_package(SDL2_ttf CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 
-add_library(amaori_core src/desktop.cpp src/theme.cpp)
+add_library(amaori_core src/desktop.cpp src/library.cpp src/theme.cpp)
 target_include_directories(amaori_core PUBLIC include)
 target_link_libraries(amaori_core PRIVATE nlohmann_json::nlohmann_json)
 
-add_library(amaori_ui src/input.cpp src/renderer.cpp src/desktop_view.cpp)
+add_library(amaori_ui src/input.cpp src/renderer.cpp src/desktop_view.cpp
+    src/library_view.cpp)
 target_compile_definitions(amaori_ui PUBLIC SDL_MAIN_HANDLED NOMINMAX)
 target_link_libraries(amaori_ui PUBLIC amaori_core SDL2::SDL2
     SDL2_image::SDL2_image SDL2_ttf::SDL2_ttf)
@@ -40,7 +41,7 @@ include(CTest)
 if(BUILD_TESTING)
     add_executable(amaori_preview tests/preview.cpp)
     target_link_libraries(amaori_preview PRIVATE amaori_ui)
-    file(COPY themes assets DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
+    file(COPY themes assets examples DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
     add_test(NAME preview COMMAND amaori_preview)
     set_tests_properties(preview PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy")
 

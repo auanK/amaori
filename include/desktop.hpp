@@ -1,10 +1,10 @@
 #ifndef AMAORI_DESKTOP_HPP
 #define AMAORI_DESKTOP_HPP
 
+#include "library.hpp"
+
 #include <array>
 #include <filesystem>
-#include <string>
-#include <vector>
 
 namespace amaori {
 inline constexpr int width = 640, height = 480;
@@ -40,7 +40,6 @@ enum class Action {
 struct Desktop {
     int shortcut = 0;
     int theme = 0;
-    int selected = 0;
     bool hidden = false;
     bool library = false;
     bool running = true;
@@ -48,9 +47,19 @@ struct Desktop {
     const char* title() const {
         return (portuguese ? shortcuts_pt : shortcuts)[shortcut];
     }
-    std::vector<std::string> titles;
+    std::filesystem::path root = "local";
+    std::array<Library, 2> collections;
+    Favorites favorites;
+    Library& shelf() {
+        return collections.at(shortcut);
+    }
+    const Library& shelf() const {
+        return collections.at(shortcut);
+    }
+    std::filesystem::path directory() const {
+        return root / (shortcut == 0 ? "novels" : "games");
+    }
     void handle(Action action);
 };
-std::vector<std::string> scan_library(const std::filesystem::path& directory);
 } // namespace amaori
 #endif

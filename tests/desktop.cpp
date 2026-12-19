@@ -38,16 +38,26 @@ int main() {
     check(desktop.hidden && desktop.shortcut == 5, "Hidden");
     desktop.handle(Action::Back);
     desktop.handle(Action::Right);
+    desktop.root = "examples";
     desktop.handle(Action::Accept);
     check(desktop.library && desktop.shortcut == 0, "Library");
-    desktop.titles.clear();
-    desktop.handle(Action::Up);
-    check(desktop.selected == 0, "Empty library");
-    desktop.titles = {"First", "Second"};
+    auto& novels = desktop.shelf();
+    check(novels.size() == 3 && novels.current()->title == "Asakusa" &&
+              novels.current()->year == "1857" &&
+              !novels.current()->cover.empty(),
+          "Read and sort local metadata");
     desktop.handle(Action::Right);
-    check(desktop.shortcut == 0 && desktop.selected == 0, "Keep library focus");
-    desktop.handle(Action::Up);
-    check(desktop.selected == 1, "Library wrap");
+    check(desktop.shortcut == 0 && novels.selected == 1 &&
+              novels.current()->cover.empty(),
+          "Missing cover");
+    desktop.handle(Action::Accept);
+    desktop.handle(Action::X);
+    check(novels.details &&
+              desktop.favorites.contains(novels.current()->folder),
+          "Favorite on details");
+    desktop.handle(Action::Back);
+    check(!novels.details && desktop.library && novels.selected == 1,
+          "Back from details");
     desktop.handle(Action::Back);
     check(!desktop.library && desktop.running, "Return");
     desktop.handle(Action::Right);
@@ -55,12 +65,36 @@ int main() {
     desktop.handle(Action::Start);
     check(std::string_view(desktop.title()) == "Jogos", "Brazilian Portuguese");
     desktop.handle(Action::Accept);
-    auto local_titles = desktop.titles;
-    desktop.handle(Action::Select);
     desktop.handle(Action::Start);
-    check(desktop.library && desktop.selected == 0 &&
-              desktop.titles == local_titles &&
+    check(desktop.library && desktop.shelf().selected == 0 &&
+              desktop.shelf().size() == 2 &&
               std::string_view(desktop.title()) == "Games",
           "Keep local library when switching languages");
+    desktop.handle(Action::Back);
+    desktop.handle(Action::Left);
+    desktop.handle(Action::Accept);
+    check(novels.selected == 1, "Remember position per collection");
+    novels.titles.clear();
+    novels.selected = 0;
+    desktop.handle(Action::Up);
+    desktop.handle(Action::Accept);
+    desktop.handle(Action::X);
+    check(novels.selected == 0 && !novels.details, "Empty library");
+    novels.titles.resize(15);
+    for (int i = 0; i < 5; ++i)
+        desktop.handle(Action::Right);
+    desktop.handle(Action::Down);
+    desktop.handle(Action::Right);
+    check(novels.selected == 12 && novels.top == 1, "Scroll to next row");
+    desktop.handle(Action::Left);
+    desktop.handle(Action::Down);
+    check(novels.selected == 14 && novels.top == 1, "Short last row");
+    desktop.handle(Action::Right);
+    desktop.handle(Action::Down);
+    check(novels.selected == 14, "Stop at end");
+    novels.scroll(1);
+    check(novels.top == 0 && novels.selected == 8, "Scroll back");
+    novels.move(0, -1);
+    check(novels.selected == 2, "Stay in column");
     return failures ? 1 : 0;
 }

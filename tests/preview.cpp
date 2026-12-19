@@ -2,6 +2,7 @@
 #include "renderer.hpp"
 
 #include <SDL_image.h>
+#include <fstream>
 
 namespace {
 bool preview(int scale) {
@@ -130,6 +131,85 @@ bool preview(int scale) {
         if (IMG_SavePNG(surface.get(), "contrast.png"))
             return false;
     }
+    Desktop library;
+    library.root = "examples";
+    library.handle(Action::Start);
+    library.handle(Action::Accept);
+    auto capture = [&](const std::string& name) {
+        renderer.draw(library);
+        SDL_RenderPresent(canvas.get());
+        auto file = std::to_string(scale) + "x-" + name + ".png";
+        return IMG_SavePNG(surface.get(), file.c_str()) == 0;
+    };
+    if (!capture("shelf") || pixel(50, 100) == pixel(54, 155))
+        return false;
+    renderer.click(library, 65, 120);
+    if (!library.shelf().details || !capture("details") ||
+        pixel(4, 100) == 0xffffffff)
+        return false;
+    library.handle(Action::Right);
+    if (!capture("placeholder") || pixel(40, 85) == pixel(4, 100))
+        return false;
+    library.handle(Action::Back);
+    library.handle(Action::Back);
+    library.handle(Action::Right);
+    library.handle(Action::Accept);
+    if (!capture("games"))
+        return false;
+
+    namespace fs = std::filesystem;
+    auto root = fs::path("preview-fixtures");
+    auto folder = root / "novels" / "Fallback";
+    fs::create_directories(folder);
+    auto favorites = root / "favorites.json";
+    auto unicode = root / u8"Hoshizora 星空";
+    Favorites saved, reloaded;
+    if (!saved.open(favorites) || saved.contains(unicode) ||
+        !saved.toggle(unicode) || !reloaded.open(favorites) ||
+        !reloaded.contains(unicode) || !reloaded.toggle(unicode) ||
+        !saved.open(favorites) || saved.contains(unicode))
+        return false;
+    std::ofstream(folder / "metadata.json") << "{invalid";
+    std::ofstream(folder / "cover.jpg") << "not a jpeg";
+    fs::create_directories(folder.parent_path() / "Partial");
+    std::ofstream(folder.parent_path() / "Partial" / "metadata.json")
+        << R"({"title":"  ","genre":"Drama","year":[],"developer":9})";
+    fs::create_directories(folder.parent_path() / "Missing");
+    library = Desktop{};
+    library.root = root;
+    library.handle(Action::Accept);
+    auto& shelf = library.shelf();
+    shelf.select(2);
+    if (shelf.size() != 3 || shelf.titles[0].title != "Fallback" ||
+        shelf.titles[1].title != "Missing" ||
+        shelf.titles[2].title != "Partial" || !shelf.titles[2].year.empty() ||
+        shelf.titles[2].genre != "Drama" || !capture("fallback") ||
+        pixel(15, 70) != pixel(120, 70))
+        return false;
+    auto& item = shelf.titles[0];
+    shelf.select(0);
+    item.title = std::string(253, 'A') + "東京";
+    item.description = std::string(1500, 'X');
+    library.handle(Action::Accept);
+    if (!capture("long-title"))
+        return false;
+    library.handle(Action::Back);
+    for (int i = shelf.size(); i < 14; ++i) {
+        Title title;
+        title.title = std::to_string(i + 1);
+        shelf.titles.push_back(std::move(title));
+    }
+    library.handle(Action::Down);
+    library.handle(Action::Down);
+    renderer.draw(library);
+    if (!renderer.scrolling())
+        return false;
+    SDL_Delay(130);
+    if (!capture("scrolled") || renderer.scrolling())
+        return false;
+    renderer.click(library, 160, 270);
+    if (!shelf.details || shelf.selected != 13)
+        return false;
     return true;
 }
 } // namespace

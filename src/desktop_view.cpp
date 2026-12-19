@@ -11,20 +11,20 @@ namespace amaori {
 namespace {
 constexpr SDL_Color white{255, 255, 255, 255};
 constexpr int icon_size = 24;
+} // namespace
 
-Font open_font(int size, bool semibold) {
+Font Renderer::open_font(int size, bool semibold) {
     for (auto path : {"local/font.ttf",
                       semibold ? "C:/Windows/Fonts/seguisb.ttf"
                                : "C:/Windows/Fonts/segoeui.ttf",
                       "C:/Windows/Fonts/segoeui.ttf",
                       "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"}) {
-        Font font(TTF_OpenFont(path, size), TTF_CloseFont);
-        if (font)
-            return font;
+        Font face(TTF_OpenFont(path, size), TTF_CloseFont);
+        if (face)
+            return face;
     }
     throw std::runtime_error("Place a TrueType font at local/font.ttf");
 }
-} // namespace
 
 Renderer::Sprite Renderer::sprite(SDL_Surface* raw) {
     std::unique_ptr<SDL_Surface, decltype(&SDL_FreeSurface)> surface(
@@ -78,6 +78,10 @@ void Renderer::load_desktop() {
                                "settings"};
     static_assert(names.size() == shortcuts.size());
     font = open_font(15, true);
+    caption = open_font(16, true);
+    body = open_font(17, false);
+    heading = open_font(20, true);
+    display = open_font(26, true);
     auto semibold = open_font(18, true);
     for (size_t i = 0; i < items.size(); ++i) {
         items[i].icon = load_icon(names[i]);
@@ -131,10 +135,6 @@ void Renderer::draw_status() {
 
 void Renderer::draw_toolbar(const Desktop& desktop) {
     box(0, 428, width, 52, 0, theme.bar_alpha);
-    if (desktop.library) {
-        label(desktop.portuguese ? "B   Voltar" : "B   Back", 20, 444, 4);
-        return;
-    }
     for (int i = 0; i < static_cast<int>(items.size()); ++i) {
         int x = 20 + i * 54;
         bool active = i == desktop.shortcut;

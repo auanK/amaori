@@ -137,33 +137,21 @@ void Renderer::draw(const Desktop& desktop) {
         if (!previewing)
             wallpaper = load_wallpaper(canvas, theme.wallpaper, theme);
     }
+    if (desktop.library) {
+        draw_library(desktop);
+        return;
+    }
+    if (collection != -1) {
+        collection = -1;
+        offset = destination = 0;
+        covers.clear();
+        large.reset();
+        large_path.clear();
+    }
     background();
     if (desktop.hidden)
         return;
     draw_status();
     draw_toolbar(desktop);
-    if (desktop.library)
-        draw_library(desktop);
-}
-
-void Renderer::draw_library(const Desktop& desktop) {
-    box(42, 58, 556, 360, 0, 245);
-    label(desktop.title(), 64, 74, 4);
-    box(64, 107, 512, 1, 2);
-    if (desktop.titles.empty())
-        label(std::string(desktop.portuguese ? "Adicione pastas em "
-                                             : "Add folders to ") +
-                  (desktop.shortcut == 0 ? "local/novels" : "local/games"),
-              64,
-              132,
-              3);
-    int start = desktop.selected / 8 * 8;
-    for (int i = start; i < std::min(start + 8, int(desktop.titles.size()));
-         ++i) {
-        int y = 118 + 35 * (i - start);
-        if (i == desktop.selected)
-            box(60, y, 520, 32, 4);
-        label(desktop.titles[i], 72, y + 5, i == desktop.selected ? 0 : 4, 490);
-    }
 }
 } // namespace amaori
