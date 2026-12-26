@@ -1,0 +1,17 @@
+{
+    "name": "Courtyard",
+    "palette": [
+        "#222A27",
+        "#34423C",
+        "#586C60",
+        "#A4B89B",
+        "#E2E8DC"
+    ],
+    "foreground": "#EDF3E8",
+    "bar_opacity": 0.88,
+    "wallpaper": "local/courtyard.png",
+    "focus": [
+        0.5,
+        0.5
+    ]
+}

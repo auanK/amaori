@@ -1,0 +1,674 @@
+#include "desktop.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
+#include <fstream>
+#include <nlohmann/json.hpp>
+#include <sstream>
+
+#ifndef _WIN32
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+#endif
+
+namespace amaori {
+namespace {
+bool is_image(const std::filesystem::path& path) {
+    auto ext = path.extension().string();
+    for (char& c : ext)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return ext == ".png" || ext == ".jpg" || ext == ".jpeg";
+}
+
+std::string format_size(std::uintmax_t bytes) {
+    char buf[32];
+    if (bytes >= 1024ULL * 1024 * 1024)
+        std::snprintf(buf, sizeof(buf), "%.1f GB", double(bytes) / (1024.0 * 1024 * 1024));
+    else if (bytes >= 1024ULL * 1024)
+        std::snprintf(buf, sizeof(buf), "%.1f MB", double(bytes) / (1024.0 * 1024));
+    else if (bytes >= 1024ULL)
+        std::snprintf(buf, sizeof(buf), "%llu KB", static_cast<unsigned long long>(bytes / 1024));
+    else
+        std::snprintf(buf, sizeof(buf), "%llu B", static_cast<unsigned long long>(bytes));
+    return buf;
+}
+
+int read_sys_int(const char* path, int fallback) {
+    FILE* f = std::fopen(path, "r");
+    if (!f)
+        return fallback;
+    int val = fallback;
+    if (std::fscanf(f, "%d", &val) != 1)
+        val = fallback;
+    std::fclose(f);
+    return val;
+}
+
+void write_sys_int(const char* path, int value) {
+    FILE* f = std::fopen(path, "w");
+    if (!f)
+        return;
+    std::fprintf(f, "%d\n", value);
+    std::fclose(f);
+}
+} // namespace
+
+void Desktop::load_settings(const std::filesystem::path& file) {
+    settings_path = file;
+    std::ifstream input(file);
+    if (!input)
+        return;
+    const auto data = nlohmann::json::parse(input, nullptr, false);
+    if (!data.is_object())
+        return;
+    if (auto it = data.find("theme"); it != data.end() && it->is_number_integer()) {
+        int value = it->get<int>();
+        if (value >= 0 && value < static_cast<int>(themes.size()))
+            theme = value;
+    }
+    if (auto it = data.find("portuguese"); it != data.end() && it->is_boolean())
+        portuguese = it->get<bool>();
+    if (auto it = data.find("wallpaper"); it != data.end() && it->is_string())
+        wallpaper = it->get<std::string>();
+}
+
+void Desktop::save_settings() const {
+    if (settings_path.empty())
+        return;
+    std::error_code error;
+    if (settings_path.has_parent_path())
+        std::filesystem::create_directories(settings_path.parent_path(), error);
+    if (error)
+        return;
+    auto temporary = settings_path;
+    temporary += ".tmp";
+    std::ofstream output(temporary);
+    if (!output)
+        return;
+    nlohmann::json data{
+        {"theme", theme}, {"portuguese", portuguese}, {"wallpaper", wallpaper}};
+    output << data.dump(4) << '\n';
+    output.close();
+    if (!output)
+        return;
+    std::filesystem::rename(temporary, settings_path, error);
+}
+
+void Desktop::open_browser(const std::filesystem::path& dir) {
+    namespace fs = std::filesystem;
+    std::error_code error;
+    auto target = fs::weakly_canonical(dir, error);
+    if (error || !fs::is_directory(target, error))
+        target = fs::current_path(error);
+    browser = true;
+    browser_dir = target;
+    browser_entries.clear();
+    browser_selected = 0;
+    browser_top = 0;
+    if (target.has_parent_path() && target.parent_path() != target)
+        browser_entries.push_back({"..", "", target.parent_path(), FileEntry::Kind::Parent});
+    std::vector<FileEntry> dirs, files;
+    for (fs::directory_iterator it(target, error), end; !error && it != end;
+         it.increment(error)) {
+        auto name_u8 = it->path().filename().u8string();
+        std::string name(name_u8.begin(), name_u8.end());
+        if (name.empty() || name[0] == '.')
+            continue;
+        std::error_code st;
+        if (it->is_directory(st)) {
+            dirs.push_back({name, "", it->path(), FileEntry::Kind::Dir});
+        } else if (it->is_regular_file(st) && is_image(it->path())) {
+            auto sz = it->file_size(st);
+            files.push_back({name, st ? "" : format_size(sz), it->path(), FileEntry::Kind::Image});
+        }
+    }
+    auto by_label = [](const FileEntry& a, const FileEntry& b) {
+        return a.label < b.label;
+    };
+    std::ranges::sort(dirs, by_label);
+    std::ranges::sort(files, by_label);
+    browser_entries.insert(browser_entries.end(), dirs.begin(), dirs.end());
+    browser_entries.insert(browser_entries.end(), files.begin(), files.end());
+}
+
+void Desktop::refresh_system_info() {
+    const int max_b = std::max(16, read_sys_int("/sys/class/backlight/backlight/max_brightness", 160));
+    const int cur_b = read_sys_int("/sys/class/backlight/backlight/brightness", -1);
+    if (cur_b >= 0)
+        sys_brightness = std::clamp((cur_b * 100 + max_b / 2) / max_b, 5, 100);
+    const int cur_v = read_sys_int("/var/lib/amaori-volume", -1);
+    if (cur_v >= 0)
+        sys_volume = std::clamp(cur_v, 0, 100);
+    sys_usb_peripheral = false;
+    if (std::ifstream dm("/proc/device-tree/usb@ff300000/dr_mode"); dm) {
+        std::string mode;
+        std::getline(dm, mode, '\0');
+        sys_usb_peripheral = (mode == "peripheral");
+    }
+}
+
+void Desktop::refresh_monitor() {
+    auto& m = monitor;
+    // CPU utilization from /proc/stat deltas
+    struct CpuSample {
+        unsigned long long idle = 0, total = 0;
+    };
+    static std::array<CpuSample, 5> prev{};
+    static bool has_prev = false;
+    if (std::ifstream stat("/proc/stat"); stat) {
+        std::string line;
+        std::array<CpuSample, 5> cur{};
+        while (std::getline(stat, line)) {
+            int idx = -1;
+            if (line.starts_with("cpu ")) idx = 0;
+            else if (line.starts_with("cpu0 ")) idx = 1;
+            else if (line.starts_with("cpu1 ")) idx = 2;
+            else if (line.starts_with("cpu2 ")) idx = 3;
+            else if (line.starts_with("cpu3 ")) idx = 4;
+            else if (!line.starts_with("cpu")) break;
+            if (idx >= 0) {
+                std::istringstream ss(line);
+                std::string tag;
+                unsigned long long u=0, n=0, s=0, id=0, io=0, irq=0, sirq=0, st=0;
+                ss >> tag >> u >> n >> s >> id >> io >> irq >> sirq >> st;
+                cur[idx].idle = id + io;
+                cur[idx].total = u + n + s + id + io + irq + sirq + st;
+            }
+        }
+        if (has_prev) {
+            auto pct = [](const CpuSample& a, const CpuSample& b) {
+                unsigned long long dt = b.total > a.total ? b.total - a.total : 0;
+                unsigned long long di = b.idle > a.idle ? b.idle - a.idle : 0;
+                if (dt == 0) return 0;
+                return std::clamp(int((dt - di) * 100ULL / dt), 0, 100);
+            };
+            m.cpu_total = pct(prev[0], cur[0]);
+            for (int c = 0; c < 4; ++c)
+                m.cpu_core[c] = pct(prev[c + 1], cur[c + 1]);
+        }
+        prev = cur;
+        has_prev = true;
+    }
+
+    int khz = read_sys_int("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq", 0);
+    m.cpu_mhz = khz / 1000;
+    int temp = read_sys_int("/sys/class/thermal/thermal_zone0/temp", 0);
+    m.cpu_temp_c = temp > 1000 ? temp / 1000 : temp;
+
+    long mem_total = 0, mem_avail = 0, swap_total = 0, swap_free = 0;
+    if (std::ifstream mem("/proc/meminfo"); mem) {
+        std::string key, unit;
+        long val = 0;
+        while (mem >> key >> val) {
+            std::getline(mem, unit);
+            if (key == "MemTotal:") mem_total = val / 1024;
+            else if (key == "MemAvailable:") mem_avail = val / 1024;
+            else if (key == "SwapTotal:") swap_total = val / 1024;
+            else if (key == "SwapFree:") swap_free = val / 1024;
+        }
+    }
+    m.mem_total_mb = mem_total;
+    m.mem_used_mb = std::max(0L, mem_total - mem_avail);
+    m.swap_total_mb = swap_total;
+    m.swap_used_mb = std::max(0L, swap_total - swap_free);
+
+    // Battery (voltage_now curve + current_now)
+    m.bat_pct = -1;
+    m.bat_v = 0.0;
+    m.bat_ma = 0;
+    m.bat_charging = false;
+    int uv = read_sys_int("/sys/class/power_supply/battery/voltage_now", -1);
+    if (uv >= 2500000 && uv <= 4600000) {
+        m.bat_v = double(uv) / 1000000.0;
+        int mv = uv / 1000;
+        if (FILE* sf = std::fopen("/sys/class/power_supply/battery/status", "r")) {
+            char st[32]{};
+            if (std::fscanf(sf, "%31s", st) == 1 && st[0] == 'C') {
+                m.bat_charging = true;
+                mv -= 100;
+            }
+            std::fclose(sf);
+        }
+        constexpr std::array<std::pair<int, int>, 11> curve = {{
+            {3450, 0}, {3580, 10}, {3670, 20}, {3720, 30}, {3760, 40},
+            {3800, 50}, {3850, 60}, {3920, 70}, {4010, 80}, {4100, 90},
+            {4200, 100},
+        }};
+        if (mv <= curve.front().first) m.bat_pct = 0;
+        else if (mv >= curve.back().first) m.bat_pct = 100;
+        else {
+            for (size_t i = 1; i < curve.size(); ++i) {
+                if (mv <= curve[i].first) {
+                    int v0 = curve[i - 1].first, p0 = curve[i - 1].second;
+                    int v1 = curve[i].first, p1 = curve[i].second;
+                    m.bat_pct = p0 + (mv - v0) * (p1 - p0) / (v1 - v0);
+                    break;
+                }
+            }
+        }
+        int ua = read_sys_int("/sys/class/power_supply/battery/current_now", 0);
+        m.bat_ma = ua / 1000;
+    }
+
+    // Uptime
+    if (std::ifstream up("/proc/uptime"); up) {
+        double secs = 0;
+        if (up >> secs) {
+            long s = static_cast<long>(secs);
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), "%02ld:%02ld:%02ld",
+                          s / 3600, (s % 3600) / 60, s % 60);
+            m.uptime = buf;
+        }
+    }
+
+    // Disk /data
+    {
+        std::error_code ec;
+        auto sp = std::filesystem::space(root, ec);
+        if (!ec && sp.capacity > 0) {
+            m.disk_data = format_size(sp.available) +
+                          (portuguese ? " livres / " : " free / ") +
+                          format_size(sp.capacity);
+        } else {
+            m.disk_data.clear();
+        }
+    }
+
+    // Top 6 processes by RSS (pure /proc scan, zero fork)
+    m.procs.clear();
+#ifndef _WIN32
+    long page_kb = std::max(1L, sysconf(_SC_PAGESIZE) / 1024);
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it("/proc", ec), end;
+         !ec && it != end; it.increment(ec)) {
+        auto name = it->path().filename().string();
+        if (name.empty() || !std::isdigit(static_cast<unsigned char>(name[0])))
+            continue;
+        int pid = std::atoi(name.c_str());
+        if (pid <= 0) continue;
+        long size_p = 0, rss_p = 0;
+        if (std::ifstream sm(it->path() / "statm"); !(sm >> size_p >> rss_p) || rss_p <= 0)
+            continue;
+        std::string comm;
+        if (std::ifstream cm(it->path() / "comm"); std::getline(cm, comm)) {
+            while (!comm.empty() && (comm.back() == '\n' || comm.back() == '\r'))
+                comm.pop_back();
+        }
+        if (comm.empty()) continue;
+        m.procs.push_back({pid, std::move(comm), rss_p * page_kb});
+    }
+    std::ranges::sort(m.procs, [](const ProcInfo& a, const ProcInfo& b) {
+        return a.rss_kb > b.rss_kb;
+    });
+    if (m.procs.size() > 6)
+        m.procs.resize(6);
+#endif
+}
+
+void Desktop::adjust_brightness(int delta_pct) {
+    sys_brightness = std::clamp(sys_brightness + delta_pct, 5, 100);
+    const int max_b = std::max(16, read_sys_int("/sys/class/backlight/backlight/max_brightness", 160));
+    const int raw = std::clamp((sys_brightness * max_b + 50) / 100, 8, max_b);
+    write_sys_int("/sys/class/backlight/backlight/brightness", raw);
+    write_sys_int("/var/lib/amaori-brightness", raw);
+}
+
+void Desktop::adjust_volume(int delta_pct) {
+    sys_volume = std::clamp(sys_volume + delta_pct, 0, 100);
+    write_sys_int("/var/lib/amaori-volume", sys_volume);
+#ifndef _WIN32
+    int raw = (sys_volume == 0) ? 0 : (157 + (sys_volume * 80 + 50) / 100);
+    char arg[32];
+    std::snprintf(arg, sizeof(arg), "%d,%d", raw, raw);
+    pid_t pid = fork();
+    if (pid == 0) {
+        int devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            close(devnull);
+        }
+        execl("/usr/bin/amixer", "amixer", "-q", "-c", "0", "cset",
+              "iface=MIXER,name=Playback Volume", arg, nullptr);
+        _exit(127);
+    } else if (pid > 0) {
+        waitpid(pid, nullptr, 0);
+    }
+#endif
+}
+
+void Desktop::adjust_clock(int delta_minutes) {
+#ifndef _WIN32
+    std::time_t now = std::time(nullptr);
+    std::tm local{};
+    localtime_r(&now, &local);
+    if (local.tm_year + 1900 < 2025) {
+        local.tm_year = 2026 - 1900;
+        local.tm_mon = 11;
+        local.tm_mday = 24;
+        now = std::mktime(&local);
+    }
+    timespec ts{};
+    ts.tv_sec = now + delta_minutes * 60;
+    if (clock_settime(CLOCK_REALTIME, &ts) == 0) {
+        pid_t pid = fork();
+        if (pid == 0) {
+            int devnull = open("/dev/null", O_WRONLY);
+            if (devnull >= 0) {
+                dup2(devnull, STDOUT_FILENO);
+                dup2(devnull, STDERR_FILENO);
+                close(devnull);
+            }
+            execl("/sbin/hwclock", "hwclock", "-w", nullptr);
+            _exit(127);
+        } else if (pid > 0) {
+            waitpid(pid, nullptr, 0);
+        }
+    }
+#else
+    (void)delta_minutes;
+#endif
+}
+
+void Desktop::switch_usb_mode() {
+#ifndef _WIN32
+    pid_t pid = fork();
+    if (pid == 0) {
+        int devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            close(devnull);
+        }
+        execl("/opt/amaori/usb-switch.sh", "usb-switch.sh", nullptr);
+        _exit(127);
+    } else if (pid > 0) {
+        int status = 0;
+        waitpid(pid, &status, 0);
+        if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+            power_request = PowerRequest::Reboot;
+            running = false;
+        }
+    }
+#endif
+}
+
+void Desktop::handle(Action action) {
+    if (action == Action::Quit) {
+        running = false;
+        return;
+    }
+    if (power_menu) {
+        switch (action) {
+            case Action::Up:
+            case Action::Left:
+                power_selected = (power_selected + 2) % 3;
+                break;
+            case Action::Down:
+            case Action::Right:
+                power_selected = (power_selected + 1) % 3;
+                break;
+            case Action::Back:
+            case Action::Select:
+                power_menu = false;
+                break;
+            case Action::Accept:
+                power_request = power_selected == 0 ? PowerRequest::Poweroff
+                              : power_selected == 1 ? PowerRequest::Reboot
+                                                    : PowerRequest::Shell;
+                power_menu = false;
+                running = false;
+                break;
+            default:
+                break;
+        }
+        return;
+    }
+    if (action == Action::Select) {
+        browser = false;
+        settings_menu = false;
+        monitor_open = false;
+        power_menu = true;
+        power_selected = 0;
+        return;
+    }
+    if (monitor_open) {
+        if (action == Action::Back) {
+            monitor_open = false;
+            settings_menu = true;
+            refresh_system_info();
+        }
+        return;
+    }
+    if (settings_menu) {
+        constexpr int count = 8;
+        switch (action) {
+            case Action::Up:
+                settings_selected = (settings_selected + count - 1) % count;
+                break;
+            case Action::Down:
+                settings_selected = (settings_selected + 1) % count;
+                break;
+            case Action::Back:
+                settings_menu = false;
+                break;
+            case Action::Left:
+            case Action::Right: {
+                int dir = (action == Action::Right) ? 1 : -1;
+                if (settings_selected == 0) {
+                    constexpr int tcount = static_cast<int>(themes.size());
+                    theme = (theme + tcount + dir) % tcount;
+                    save_settings();
+                } else if (settings_selected == 2) {
+                    portuguese = !portuguese;
+                    save_settings();
+                    refresh_system_info();
+                } else if (settings_selected == 3) {
+                    adjust_brightness(dir * 10);
+                } else if (settings_selected == 4) {
+                    adjust_volume(dir * 5);
+                } else if (settings_selected == 5) {
+                    adjust_clock(dir);
+                }
+                break;
+            }
+            case Action::Y:
+                if (settings_selected == 1) {
+                    wallpaper.clear();
+                    save_settings();
+                }
+                break;
+            case Action::Accept:
+                if (settings_selected == 0) {
+                    constexpr int tcount = static_cast<int>(themes.size());
+                    theme = (theme + 1) % tcount;
+                    save_settings();
+                } else if (settings_selected == 1) {
+                    settings_menu = false;
+                    std::error_code error;
+                    auto wp_dir = root / "wallpapers";
+                    open_browser(std::filesystem::is_directory(wp_dir, error)
+                                     ? wp_dir
+                                     : root);
+                } else if (settings_selected == 2) {
+                    portuguese = !portuguese;
+                    save_settings();
+                    refresh_system_info();
+                } else if (settings_selected == 3) {
+                    adjust_brightness(10);
+                } else if (settings_selected == 4) {
+                    adjust_volume(5);
+                } else if (settings_selected == 5) {
+                    adjust_clock(60);
+                } else if (settings_selected == 6) {
+                    switch_usb_mode();
+                } else if (settings_selected == 7) {
+                    settings_menu = false;
+                    monitor_open = true;
+                    refresh_monitor();
+                }
+                break;
+            default:
+                break;
+        }
+        return;
+    }
+    if (browser) {
+        constexpr int visible = 7;
+        const int total = static_cast<int>(browser_entries.size());
+        auto move = [&](int delta) {
+            if (total == 0)
+                return;
+            browser_selected = std::clamp(browser_selected + delta, 0, total - 1);
+            if (browser_selected < browser_top)
+                browser_top = browser_selected;
+            else if (browser_selected >= browser_top + visible)
+                browser_top = browser_selected - visible + 1;
+        };
+        switch (action) {
+            case Action::Up:
+                move(-1);
+                break;
+            case Action::Down:
+                move(1);
+                break;
+            case Action::Left:
+            case Action::Previous:
+                move(-visible);
+                break;
+            case Action::Right:
+            case Action::Next:
+                move(visible);
+                break;
+            case Action::Back:
+                browser = false;
+                break;
+            case Action::Y:
+                wallpaper.clear();
+                save_settings();
+                browser = false;
+                break;
+            case Action::Accept:
+                if (total > 0) {
+                    const auto entry = browser_entries[browser_selected];
+                    if (entry.is_dir()) {
+                        open_browser(entry.path);
+                    } else {
+                        auto u8 = entry.path.u8string();
+                        wallpaper.assign(u8.begin(), u8.end());
+                        save_settings();
+                        browser = false;
+                    }
+                }
+                break;
+            default:
+                break;
+        }
+        return;
+    }
+    if (!library &&
+        (action == Action::Y || (hidden && action == Action::Back))) {
+        hidden = !hidden;
+        return;
+    }
+    if (hidden)
+        return;
+    if (action == Action::Start) {
+        portuguese = !portuguese;
+        save_settings();
+        return;
+    }
+    if (action == Action::Previous || action == Action::Next) {
+        constexpr int count = static_cast<int>(themes.size());
+        theme = (theme + count + (action == Action::Next ? 1 : -1)) % count;
+        save_settings();
+        return;
+    }
+    if (library) {
+        auto& view = shelf();
+        switch (action) {
+            case Action::Left:
+                view.move(-1, 0);
+                break;
+            case Action::Right:
+                view.move(1, 0);
+                break;
+            case Action::Up:
+                view.move(0, -1);
+                break;
+            case Action::Down:
+                view.move(0, 1);
+                break;
+            case Action::Back:
+                if (view.details)
+                    view.details = false;
+                else
+                    library = false;
+                break;
+            case Action::Accept:
+                if (!view.details) {
+                    view.details = view.current() != nullptr;
+                } else if (auto item = view.current();
+                           item && item->has_launch) {
+                    launch_target = item->folder / "launch.sh";
+                    launch_arg.clear();
+                    power_request = PowerRequest::Launch;
+                    running = false;
+                }
+                break;
+            case Action::X:
+                if (auto item = view.current();
+                    item && !favorites.toggle(item->folder))
+                    std::fputs(
+                        "Could not save favorites. Changes are in memory.\n",
+                        stderr);
+                break;
+            default:
+                break;
+        }
+        return;
+    }
+    switch (action) {
+        case Action::Left:
+        case Action::Right: {
+            constexpr int count = static_cast<int>(shortcuts.size());
+            shortcut =
+                (shortcut + count + (action == Action::Left ? -1 : 1)) % count;
+            break;
+        }
+        case Action::X: {
+            std::error_code error;
+            auto wp_dir = root / "wallpapers";
+            open_browser(std::filesystem::is_directory(wp_dir, error) ? wp_dir
+                                                                      : root);
+            break;
+        }
+        case Action::Accept:
+            if (shortcut < 3) {
+                shelf().open(directory());
+                library = true;
+            } else if (shortcut == 3) {
+                launch_target = "/opt/amaori/engines/351Files";
+                launch_arg = root;
+                power_request = PowerRequest::Launch;
+                running = false;
+            } else if (shortcut == 4) {
+                power_request = PowerRequest::Shell;
+                running = false;
+            } else if (shortcut == 5) {
+                refresh_system_info();
+                settings_menu = true;
+                settings_selected = 0;
+            }
+            break;
+        default:
+            break;
+    }
+}
+} // namespace amaori

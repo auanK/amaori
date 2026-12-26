@@ -1,0 +1,11 @@
+{
+    "name": "amaori",
+    "version": "0.1.0",
+    "builtin-baseline": "2f5a750a236d056eac8007ccf8a4bf30b016e80c",
+    "dependencies": [
+        "sdl2",
+        { "name": "sdl2-image", "default-features": false, "features": ["libjpeg-turbo"] },
+        { "name": "sdl2-ttf", "default-features": false },
+        "nlohmann-json"
+    ]
+}

@@ -1,0 +1,18 @@
+{
+    "version": 8,
+    "configurePresets": [
+        {
+            "name": "msvc",
+            "generator": "Visual Studio 17 2022",
+            "architecture": "x64",
+            "binaryDir": "${sourceDir}/build",
+            "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake"
+        }
+    ],
+    "buildPresets": [
+        { "name": "msvc", "configurePreset": "msvc", "configuration": "Release" }
+    ],
+    "testPresets": [
+        { "name": "msvc", "configurePreset": "msvc", "configuration": "Release" }
+    ]
+}

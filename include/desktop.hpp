@@ -1,0 +1,146 @@
+#ifndef AMAORI_DESKTOP_HPP
+#define AMAORI_DESKTOP_HPP
+
+#include "library.hpp"
+
+#include <array>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace amaori {
+inline constexpr int width = 640, height = 480;
+inline constexpr std::array shortcuts{
+    "Visual Novels", "Games", "Apps", "Files", "Terminal", "Settings"};
+inline constexpr std::array shortcuts_pt{"Visual Novels",
+                                         "Jogos",
+                                         "Aplicativos",
+                                         "Arquivos",
+                                         "Terminal",
+                                         "Configurações"};
+static_assert(shortcuts_pt.size() == shortcuts.size());
+inline constexpr std::array themes{
+    "themes/autumn.json", "themes/courtyard.json", "themes/sakura.json"};
+
+enum class Action {
+    Up,
+    Down,
+    Left,
+    Right,
+    Accept,
+    Back,
+    X,
+    Y,
+    Previous,
+    Next,
+    Start,
+    Select,
+    Quit,
+    None
+};
+
+enum class PowerRequest { None, Poweroff, Reboot, Shell, Launch };
+
+struct FileEntry {
+    enum class Kind { Parent, Dir, Image };
+    std::string label;
+    std::string meta;
+    std::filesystem::path path;
+    Kind kind = Kind::Image;
+    bool is_dir() const {
+        return kind == Kind::Parent || kind == Kind::Dir;
+    }
+};
+
+struct ProcInfo {
+    int pid = 0;
+    std::string name;
+    long rss_kb = 0;
+};
+
+struct MonitorData {
+    int cpu_total = 0;
+    std::array<int, 4> cpu_core{0, 0, 0, 0};
+    int cpu_mhz = 0;
+    int cpu_temp_c = 0;
+    long mem_used_mb = 0;
+    long mem_total_mb = 0;
+    long swap_used_mb = 0;
+    long swap_total_mb = 0;
+    int bat_pct = -1;
+    double bat_v = 0.0;
+    int bat_ma = 0;
+    bool bat_charging = false;
+    std::string disk_data;
+    std::string uptime;
+    std::vector<ProcInfo> procs;
+};
+
+struct Desktop {
+    int shortcut = 0;
+    int theme = 0;
+    bool hidden = false;
+    bool library = false;
+    bool power_menu = false;
+    int power_selected = 0;
+    PowerRequest power_request = PowerRequest::None;
+    std::filesystem::path launch_target;
+    std::filesystem::path launch_arg;
+    bool browser = false;
+    std::filesystem::path browser_dir;
+    std::vector<FileEntry> browser_entries;
+    int browser_selected = 0;
+    int browser_top = 0;
+    bool settings_menu = false;
+    int settings_selected = 0;
+    bool monitor_open = false;
+    MonitorData monitor;
+    int sys_brightness = 60;
+    int sys_volume = 75;
+    bool sys_usb_peripheral = false;
+    std::string wallpaper;
+    std::string osd_kind;
+    int osd_value = 0;
+    bool osd_visible = false;
+    bool mouse_visible = false;
+    int mouse_x = 0;
+    int mouse_y = 0;
+    bool swap_labels = false;
+    bool running = true;
+    bool portuguese = false;
+    const char* accept_key() const {
+        return swap_labels ? "B" : "A";
+    }
+    const char* back_key() const {
+        return swap_labels ? "A" : "B";
+    }
+    const char* title() const {
+        return (portuguese ? shortcuts_pt : shortcuts)[shortcut];
+    }
+    std::filesystem::path root = "local";
+    std::filesystem::path settings_path;
+    std::array<Library, 3> collections;
+    Favorites favorites;
+    PlayStats stats;
+    void load_settings(const std::filesystem::path& file);
+    void save_settings() const;
+    void open_browser(const std::filesystem::path& dir);
+    void refresh_system_info();
+    void refresh_monitor();
+    void adjust_brightness(int delta_pct);
+    void adjust_volume(int delta_pct);
+    void adjust_clock(int delta_minutes);
+    void switch_usb_mode();
+    Library& shelf() {
+        return collections.at(shortcut);
+    }
+    const Library& shelf() const {
+        return collections.at(shortcut);
+    }
+    std::filesystem::path directory() const {
+        return root / (shortcut == 0 ? "novels" : shortcut == 1 ? "games" : "apps");
+    }
+    void handle(Action action);
+};
+} // namespace amaori
+#endif
