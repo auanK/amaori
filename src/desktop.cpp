@@ -216,17 +216,25 @@ std::string escape_wpa(const std::string& s) {
 }
 #endif
 
-constexpr std::array<std::array<char, 10>, 4> osk_lower = {{
-    {'1', '2', '3', '4', '5', '6', '7', '8', '9', '0'},
-    {'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'},
-    {'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', '-'},
-    {'z', 'x', 'c', 'v', 'b', 'n', 'm', '_', '.', '@'},
-}};
-constexpr std::array<std::array<char, 10>, 4> osk_upper = {{
-    {'!', '@', '#', '$', '%', '&', '*', '(', ')', '+'},
-    {'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P'},
-    {'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', '/'},
-    {'Z', 'X', 'C', 'V', 'B', 'N', 'M', '?', ':', '='},
+constexpr std::array<std::array<std::array<char, 10>, 4>, 3> osk_pages = {{
+    {{
+        {'1', '2', '3', '4', '5', '6', '7', '8', '9', '0'},
+        {'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'},
+        {'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', '-'},
+        {'z', 'x', 'c', 'v', 'b', 'n', 'm', '_', '.', '@'},
+    }},
+    {{
+        {'1', '2', '3', '4', '5', '6', '7', '8', '9', '0'},
+        {'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P'},
+        {'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', '-'},
+        {'Z', 'X', 'C', 'V', 'B', 'N', 'M', '_', '.', '@'},
+    }},
+    {{
+        {'!', '@', '#', '$', '%', '^', '&', '*', '(', ')'},
+        {'~', '`', '+', '=', '{', '}', '[', ']', '|', '\\'},
+        {':', ';', '"', '\'', '<', '>', ',', '?', '/', '!'},
+        {'-', '_', '.', '@', '$', '#', '%', '&', '*', '='},
+    }},
 }};
 } // namespace
 
@@ -769,7 +777,7 @@ void Desktop::handle(Action action) {
                     osk_text.pop_back();
                 break;
             case Action::X:
-                osk_shift = !osk_shift;
+                osk_mode = (osk_mode + 1) % 3;
                 break;
             case Action::Start:
                 osk_open = false;
@@ -777,12 +785,12 @@ void Desktop::handle(Action action) {
                 break;
             case Action::Accept:
                 if (osk_row < 4) {
-                    char c = (osk_shift ? osk_upper : osk_lower)[osk_row][osk_col];
+                    char c = osk_pages[osk_mode][osk_row][osk_col];
                     if (osk_text.size() < 64)
                         osk_text.push_back(c);
                 } else {
                     if (osk_col <= 2) {
-                        osk_shift = !osk_shift;
+                        osk_mode = (osk_mode + 1) % 3;
                     } else if (osk_col <= 5) {
                         if (osk_text.size() < 64)
                             osk_text.push_back(' ');
@@ -829,7 +837,7 @@ void Desktop::handle(Action action) {
                             osk_text.clear();
                             osk_row = 1;
                             osk_col = 0;
-                            osk_shift = false;
+                            osk_mode = 0;
                             osk_open = true;
                         } else {
                             connect_wifi(net.ssid, "", false);

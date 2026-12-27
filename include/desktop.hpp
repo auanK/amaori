@@ -125,7 +125,7 @@ struct Desktop {
     std::string osk_text;
     int osk_row = 0;
     int osk_col = 0;
-    bool osk_shift = false;
+    int osk_mode = 0; // 0: lower, 1: upper, 2: symbols
     bool bt_open = false;
     std::vector<BtDevice> bt_devices;
     int bt_selected = 0;

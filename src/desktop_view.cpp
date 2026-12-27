@@ -457,17 +457,25 @@ void Renderer::draw_wifi(const Desktop& desktop) {
 void Renderer::draw_osk(const Desktop& desktop) {
     const bool pt = desktop.portuguese;
     const auto& colors = theme.palette;
-    static constexpr std::array<std::array<char, 10>, 4> lower = {{
-        {'1', '2', '3', '4', '5', '6', '7', '8', '9', '0'},
-        {'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'},
-        {'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', '-'},
-        {'z', 'x', 'c', 'v', 'b', 'n', 'm', '_', '.', '@'},
-    }};
-    static constexpr std::array<std::array<char, 10>, 4> upper = {{
-        {'!', '@', '#', '$', '%', '&', '*', '(', ')', '+'},
-        {'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P'},
-        {'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', '/'},
-        {'Z', 'X', 'C', 'V', 'B', 'N', 'M', '?', ':', '='},
+    static constexpr std::array<std::array<std::array<char, 10>, 4>, 3> pages = {{
+        {{
+            {'1', '2', '3', '4', '5', '6', '7', '8', '9', '0'},
+            {'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'},
+            {'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', '-'},
+            {'z', 'x', 'c', 'v', 'b', 'n', 'm', '_', '.', '@'},
+        }},
+        {{
+            {'1', '2', '3', '4', '5', '6', '7', '8', '9', '0'},
+            {'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P'},
+            {'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', '-'},
+            {'Z', 'X', 'C', 'V', 'B', 'N', 'M', '_', '.', '@'},
+        }},
+        {{
+            {'!', '@', '#', '$', '%', '^', '&', '*', '(', ')'},
+            {'~', '`', '+', '=', '{', '}', '[', ']', '|', '\\'},
+            {':', ';', '"', '\'', '<', '>', ',', '?', '/', '!'},
+            {'-', '_', '.', '@', '$', '#', '%', '&', '*', '='},
+        }},
     }};
     box(0, 0, width, height, 0, 210);
     box(46, 62, 548, 356, 4);
@@ -480,7 +488,7 @@ void Renderer::draw_osk(const Desktop& desktop) {
          body, {80, 118, 480, 26},
          desktop.osk_text.empty() ? colors[3] : theme.foreground);
 
-    const auto& grid = desktop.osk_shift ? upper : lower;
+    const auto& grid = pages[std::clamp(desktop.osk_mode, 0, 2)];
     for (int r = 0; r < 4; ++r) {
         for (int c = 0; c < 10; ++c) {
             int x = 68 + c * 51;
@@ -492,9 +500,12 @@ void Renderer::draw_osk(const Desktop& desktop) {
                  active ? colors[0] : theme.foreground, 0);
         }
     }
+    const char* mode_lbl = desktop.osk_mode == 0 ? "abc -> ABC"
+                         : desktop.osk_mode == 1 ? "ABC -> !@#"
+                                                 : "!@# -> abc";
     struct Act { int x, w; const char* lbl; int c0, c1; };
     const std::array<Act, 4> acts = {{
-        {68, 148, desktop.osk_shift ? "SHIFT ON" : "Shift", 0, 2},
+        {68, 148, mode_lbl, 0, 2},
         {221, 148, pt ? "Espaço" : "Space", 3, 5},
         {374, 97, "<-", 6, 7},
         {476, 97, "OK", 8, 9},
@@ -506,8 +517,8 @@ void Renderer::draw_osk(const Desktop& desktop) {
         text(a.lbl, caption, {a.x, 342, a.w, 24},
              active ? colors[0] : theme.foreground, 0);
     }
-    text(pt ? "X Shift · Y Apagar · START Conectar · Voltar Cancelar"
-            : "X Shift · Y Delete · START Connect · Back Cancel",
+    text(pt ? "X Modo · Y Apagar · START Conectar · Voltar Cancelar"
+            : "X Mode · Y Delete · START Connect · Back Cancel",
          font, {68, 384, 504, 22}, colors[4], 0);
 }
 
