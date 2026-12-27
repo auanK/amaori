@@ -318,14 +318,14 @@ void Renderer::draw_settings(const Desktop& desktop) {
     const bool pt = desktop.portuguese;
     const auto& colors = theme.palette;
     box(0, 0, width, height, 0, 175);
-    box(68, 22, 504, 436, 4);
-    box(70, 24, 500, 432, 1);
-    paint_ui("settings", 86, 36, colors[4]);
+    box(68, 16, 504, 448, 4);
+    box(70, 18, 500, 444, 1);
+    paint_ui("settings", 86, 29, colors[4]);
     text(pt ? "Configurações" : "Settings",
          heading,
-         {112, 30, 440, 30},
+         {112, 23, 440, 28},
          theme.foreground);
-    box(86, 66, 468, 1, 2);
+    box(86, 57, 468, 1, 2);
 
     auto now = std::time(nullptr);
     std::tm local{};
@@ -357,7 +357,7 @@ void Renderer::draw_settings(const Desktop& desktop) {
         std::string value;
         bool chevron;
     };
-    const std::array<Row, 11> rows = {{
+    const std::array<Row, 12> rows = {{
         {"palette",   pt ? "Tema" : "Theme", theme.name, false},
         {"image",     "Wallpaper", wp_val, true},
         {"globe",     pt ? "Idioma" : "Language", pt ? "Português (BR)" : "English", false},
@@ -366,31 +366,32 @@ void Renderer::draw_settings(const Desktop& desktop) {
         {"clock",     pt ? "Relógio" : "Clock", std::string(clock_buf) + "  (±1m / +1h)", false},
         {"usb",       pt ? "Modo USB" : "USB Mode", usb_val, false},
         {"rotate-cw", pt ? "Rotação" : "Rotation", desktop.flip_screen ? "180°" : "Normal", false},
+        {desktop.ui_sounds ? "volume-2" : "volume-x", pt ? "Sons da UI" : "UI Sounds", desktop.ui_sounds ? (pt ? "Ligado" : "On") : (pt ? "Desligado" : "Off"), false},
         {"wifi",      "Wi-Fi", wifi_val, true},
         {"bluetooth", "Bluetooth", bt_val, true},
         {"activity",  pt ? "Monitor do Sistema" : "System Monitor", pt ? "Ao vivo" : "Live", true},
     }};
-    for (int i = 0; i < 11; ++i) {
-        const int y = 74 + i * 31;
+    for (int i = 0; i < 12; ++i) {
+        const int y = 65 + i * 29;
         const bool active = i == desktop.settings_selected;
         if (active)
-            box(86, y, 468, 28, 4);
-        paint_ui(rows[i].icon, 96, y + 5, active ? colors[0] : colors[4]);
+            box(86, y, 468, 26, 4);
+        paint_ui(rows[i].icon, 96, y + 4, active ? colors[0] : colors[4]);
         text(rows[i].name,
              caption,
-             {122, y - 1, 200, 28},
+             {122, y - 2, 200, 26},
              active ? colors[0] : theme.foreground);
         const int val_w = rows[i].chevron ? 200 : 220;
         text(rows[i].value,
              caption,
-             {324, y - 1, val_w, 28},
+             {324, y - 2, val_w, 26},
              active ? colors[0] : colors[4],
              1);
         if (rows[i].chevron)
-            paint_ui("chevron-right", 530, y + 5, active ? colors[0] : colors[4]);
+            paint_ui("chevron-right", 530, y + 4, active ? colors[0] : colors[4]);
     }
 
-    box(86, 421, 468, 1, 2);
+    box(86, 420, 468, 1, 2);
     const std::string hint =
         std::string("←/→ ") + (pt ? "Ajustar   ·   " : "Adjust   ·   ") +
         desktop.accept_key() + (pt ? " Selecionar   ·   " : " Select   ·   ") +

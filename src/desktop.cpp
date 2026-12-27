@@ -78,6 +78,8 @@ void Desktop::load_settings(const std::filesystem::path& file) {
         wallpaper = it->get<std::string>();
     if (auto it = data.find("flip_screen"); it != data.end() && it->is_boolean())
         flip_screen = it->get<bool>();
+    if (auto it = data.find("ui_sounds"); it != data.end() && it->is_boolean())
+        ui_sounds = it->get<bool>();
 }
 
 void Desktop::save_settings() const {
@@ -96,7 +98,8 @@ void Desktop::save_settings() const {
     nlohmann::json data{{"theme", theme},
                         {"portuguese", portuguese},
                         {"wallpaper", wallpaper},
-                        {"flip_screen", flip_screen}};
+                        {"flip_screen", flip_screen},
+                        {"ui_sounds", ui_sounds}};
     output << data.dump(4) << '\n';
     output.close();
     if (!output)
@@ -888,7 +891,7 @@ void Desktop::handle(Action action) {
         return;
     }
     if (settings_menu) {
-        constexpr int count = 11;
+        constexpr int count = 12;
         switch (action) {
             case Action::Up:
                 settings_selected = (settings_selected + count - 1) % count;
@@ -918,6 +921,9 @@ void Desktop::handle(Action action) {
                     adjust_clock(dir);
                 } else if (settings_selected == 7) {
                     flip_screen = !flip_screen;
+                    save_settings();
+                } else if (settings_selected == 8) {
+                    ui_sounds = !ui_sounds;
                     save_settings();
                 }
                 break;
@@ -956,18 +962,21 @@ void Desktop::handle(Action action) {
                     flip_screen = !flip_screen;
                     save_settings();
                 } else if (settings_selected == 8) {
+                    ui_sounds = !ui_sounds;
+                    save_settings();
+                } else if (settings_selected == 9) {
                     settings_menu = false;
                     wifi_open = true;
                     wifi_selected = 0;
                     wifi_msg.clear();
                     refresh_wifi_status();
-                } else if (settings_selected == 9) {
+                } else if (settings_selected == 10) {
                     settings_menu = false;
                     bt_open = true;
                     bt_selected = 0;
                     bt_msg.clear();
                     refresh_wifi_status();
-                } else if (settings_selected == 10) {
+                } else if (settings_selected == 11) {
                     settings_menu = false;
                     monitor_open = true;
                     refresh_monitor();

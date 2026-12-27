@@ -3,6 +3,7 @@
 
 #include <SDL_image.h>
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -11,6 +12,7 @@
 #include <map>
 #include <stdexcept>
 #include <string_view>
+#include <vector>
 
 #ifdef _WIN32
 #include <SDL_syswm.h>
@@ -53,6 +55,81 @@ struct Runtime {
         TTF_Quit();
         IMG_Quit();
         SDL_Quit();
+    }
+};
+
+struct Sfx {
+    enum Sound { Move, Accept, Back, Launch };
+    SDL_AudioDeviceID dev = 0;
+    std::vector<Sint16> clips[4];
+
+    static std::vector<Sint16> tone(float f0, float f1, int ms, float amp, float harm = 0.0f) {
+        constexpr int sr = 48000;
+        const int n = sr * ms / 1000;
+        std::vector<Sint16> buf(n);
+        float phase = 0.0f;
+        for (int i = 0; i < n; ++i) {
+            float t = float(i) / float(n);
+            float f = f0 + (f1 - f0) * t;
+            phase += 2.0f * 3.14159265f * f / float(sr);
+            float atk = std::min(1.0f, float(i) / (sr * 0.0025f));
+            float env = atk * std::exp(-5.0f * t);
+            float s = std::sin(phase) + harm * std::sin(phase * 2.0f);
+            buf[i] = static_cast<Sint16>(std::clamp(s * amp * env, -1.0f, 1.0f) * 32000.0f);
+        }
+        return buf;
+    }
+
+    static std::vector<Sint16> chord() {
+        constexpr int sr = 48000;
+        constexpr int total_ms = 260;
+        const int n = sr * total_ms / 1000;
+        std::vector<Sint16> buf(n, 0);
+        constexpr float notes[3] = {523.25f, 659.25f, 783.99f}; // C5 E5 G5
+        for (int k = 0; k < 3; ++k) {
+            int off = sr * (k * 50) / 1000;
+            float phase = 0.0f;
+            for (int i = off; i < n; ++i) {
+                float t = float(i - off) / float(n - off);
+                phase += 2.0f * 3.14159265f * notes[k] / float(sr);
+                float atk = std::min(1.0f, float(i - off) / (sr * 0.004f));
+                float env = atk * std::exp(-4.5f * t);
+                float v = buf[i] + std::sin(phase) * 0.08f * env * 32000.0f;
+                buf[i] = static_cast<Sint16>(std::clamp(v, -32000.0f, 32000.0f));
+            }
+        }
+        return buf;
+    }
+
+    void init() {
+        if (dev != 0)
+            return;
+        SDL_AudioSpec want{}, have{};
+        want.freq = 48000;
+        want.format = AUDIO_S16SYS;
+        want.channels = 1;
+        want.samples = 512;
+        dev = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
+        if (!dev)
+            return;
+        clips[Move] = tone(640.0f, 420.0f, 26, 0.09f);
+        clips[Accept] = tone(523.25f, 783.99f, 68, 0.12f, 0.15f);
+        clips[Back] = tone(440.0f, 293.66f, 62, 0.10f);
+        clips[Launch] = chord();
+        SDL_PauseAudioDevice(dev, 0);
+    }
+
+    void play(Sound s, bool enabled) const {
+        if (!enabled || !dev)
+            return;
+        SDL_ClearQueuedAudio(dev);
+        SDL_QueueAudio(dev, clips[s].data(),
+                       static_cast<Uint32>(clips[s].size() * sizeof(Sint16)));
+    }
+
+    ~Sfx() {
+        if (dev)
+            SDL_CloseAudioDevice(dev);
     }
 };
 
@@ -163,8 +240,10 @@ amaori::PowerRequest run(int scale, amaori::Desktop& desktop) {
     SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
 #endif
     Runtime runtime;
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0)
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | SDL_INIT_AUDIO) != 0)
         throw std::runtime_error(SDL_GetError());
+    Sfx sfx;
+    sfx.init();
     constexpr int formats = IMG_INIT_PNG | IMG_INIT_JPG;
     if ((IMG_Init(formats) & formats) != formats || TTF_Init() != 0)
         throw std::runtime_error(SDL_GetError());
@@ -270,6 +349,7 @@ amaori::PowerRequest run(int scale, amaori::Desktop& desktop) {
 #endif
         if (held != Action::None && ticks >= repeat) {
             desktop.handle(held);
+            sfx.play(Sfx::Move, desktop.ui_sounds);
             repeat = ticks + 135;
             dirty = 3;
         }
@@ -468,6 +548,19 @@ amaori::PowerRequest run(int scale, amaori::Desktop& desktop) {
                 else
 #endif
                     desktop.handle(action);
+                if (desktop.power_request == PowerRequest::Launch) {
+                    sfx.play(Sfx::Launch, desktop.ui_sounds);
+                    if (desktop.ui_sounds)
+                        SDL_Delay(220);
+                } else if (action == Action::Accept) {
+                    sfx.play(Sfx::Accept, desktop.ui_sounds);
+                } else if (action == Action::Back) {
+                    sfx.play(Sfx::Back, desktop.ui_sounds);
+                } else if (action == Action::Up || action == Action::Down ||
+                           action == Action::Left || action == Action::Right ||
+                           action == Action::Previous || action == Action::Next) {
+                    sfx.play(Sfx::Move, desktop.ui_sounds);
+                }
                 dirty = 3;
             }
         } while (desktop.running && SDL_PollEvent(&event));

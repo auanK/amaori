@@ -131,6 +131,7 @@ struct Desktop {
     int bt_selected = 0;
     std::string bt_msg;
     bool flip_screen = false;
+    bool ui_sounds = true;
     std::string wallpaper;
     std::string osd_kind;
     int osd_value = 0;
