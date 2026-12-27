@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <fstream>
 #include <map>
@@ -21,19 +22,26 @@
 #endif
 
 namespace {
-amaori::Action invert_if_flipped(amaori::Action a, bool flip) {
-    if (!flip)
-        return a;
+bool is_local_pad(SDL_GameController* c) {
+    if (!c)
+        return false;
+    const char* name = SDL_GameControllerName(c);
+    return name && std::strstr(name, "GO-Super") != nullptr;
+}
+
+amaori::Action rotate_local_pad(amaori::Action a) {
     using amaori::Action;
+    // Console held 180° upside down: left D-pad becomes right ABXY diamond,
+    // right ABXY diamond becomes left D-pad, and L1/R1 swap.
     switch (a) {
-        case Action::Up:       return Action::Down;
-        case Action::Down:     return Action::Up;
-        case Action::Left:     return Action::Right;
-        case Action::Right:    return Action::Left;
-        case Action::Accept:   return Action::X;
-        case Action::X:        return Action::Accept;
-        case Action::Back:     return Action::Y;
-        case Action::Y:        return Action::Back;
+        case Action::Up:       return Action::Accept; // right bottom (B)
+        case Action::Down:     return Action::X;      // right top (X)
+        case Action::Left:     return Action::Back;   // right right (A)
+        case Action::Right:    return Action::Y;      // right left (Y)
+        case Action::Accept:   return Action::Up;     // left top (Up)
+        case Action::X:        return Action::Down;   // left bottom (Down)
+        case Action::Back:     return Action::Left;   // left left (Left)
+        case Action::Y:        return Action::Right;  // left right (Right)
         case Action::Previous: return Action::Next;
         case Action::Next:     return Action::Previous;
         default:               return a;
@@ -58,9 +66,9 @@ struct StickState {
         constexpr int engage = 16000;
         constexpr int release = 10000;
 
-        if (axis == SDL_CONTROLLER_AXIS_LEFTX)
+        if (axis == SDL_CONTROLLER_AXIS_LEFTX || axis == SDL_CONTROLLER_AXIS_RIGHTX)
             x = value;
-        else if (axis == SDL_CONTROLLER_AXIS_LEFTY)
+        else if (axis == SDL_CONTROLLER_AXIS_LEFTY || axis == SDL_CONTROLLER_AXIS_RIGHTY)
             y = value;
         else
             return dir;
@@ -313,13 +321,18 @@ amaori::PowerRequest run(int scale, amaori::Desktop& desktop) {
                     held = Action::None;
                 if (event.cbutton.button == SDL_CONTROLLER_BUTTON_START ||
                     event.cbutton.button == SDL_CONTROLLER_BUTTON_BACK) {
-                    if (event.cbutton.button == SDL_CONTROLLER_BUTTON_START &&
-                        !power_combo) {
+                    auto it = controllers.find(event.cbutton.which);
+                    const bool local_flip =
+                        desktop.flip_screen && it != controllers.end() &&
+                        is_local_pad(it->second.get());
+                    const Uint8 start_btn = local_flip
+                                                ? SDL_CONTROLLER_BUTTON_BACK
+                                                : SDL_CONTROLLER_BUTTON_START;
+                    if (event.cbutton.button == start_btn && !power_combo) {
                         desktop.handle(Action::Start);
                         dirty = 3;
                     }
-                    if (auto it = controllers.find(event.cbutton.which);
-                        it == controllers.end() ||
+                    if (it == controllers.end() ||
                         (!SDL_GameControllerGetButton(
                              it->second.get(), SDL_CONTROLLER_BUTTON_BACK) &&
                          !SDL_GameControllerGetButton(
@@ -327,20 +340,32 @@ amaori::PowerRequest run(int scale, amaori::Desktop& desktop) {
                         power_combo = false;
                 }
             } else if (event.type == SDL_CONTROLLERAXISMOTION) {
-                if (event.caxis.axis == SDL_CONTROLLER_AXIS_LEFTX ||
-                    event.caxis.axis == SDL_CONTROLLER_AXIS_LEFTY) {
+                auto it = controllers.find(event.caxis.which);
+                const bool local_flip =
+                    desktop.flip_screen && it != controllers.end() &&
+                    is_local_pad(it->second.get());
+                const bool want_axis =
+                    local_flip
+                        ? (event.caxis.axis == SDL_CONTROLLER_AXIS_RIGHTX ||
+                           event.caxis.axis == SDL_CONTROLLER_AXIS_RIGHTY)
+                        : (event.caxis.axis == SDL_CONTROLLER_AXIS_LEFTX ||
+                           event.caxis.axis == SDL_CONTROLLER_AXIS_LEFTY);
+                if (want_axis) {
                     auto& stick = sticks[event.caxis.which];
+                    const Sint16 val =
+                        local_flip
+                            ? (event.caxis.value == -32768 ? Sint16(32767)
+                                                           : Sint16(-event.caxis.value))
+                            : event.caxis.value;
                     const Action prev = stick.dir;
-                    const Action raw_next =
-                        stick.update(event.caxis.axis, event.caxis.value);
-                    if (raw_next != prev) {
-                        if (raw_next == Action::None) {
+                    const Action next = stick.update(event.caxis.axis, val);
+                    if (next != prev) {
+                        if (next == Action::None) {
                             if (held_axis && event.caxis.which == pad) {
                                 held = Action::None;
                                 held_axis = false;
                             }
                         } else {
-                            const Action next = invert_if_flipped(raw_next, desktop.flip_screen);
                             held = Action::None;
                             held_axis = false;
                             if (desktop.library || desktop.browser) {
@@ -401,14 +426,29 @@ amaori::PowerRequest run(int scale, amaori::Desktop& desktop) {
                     power_combo = true;
                     desktop.handle(Action::Select);
                     dirty = 3;
-                } else if (event.cbutton.button == SDL_CONTROLLER_BUTTON_BACK &&
-                           desktop.power_menu) {
-                    power_combo = true;
-                    desktop.handle(Action::Back);
-                    dirty = 3;
+                } else {
+                    const bool local_flip =
+                        desktop.flip_screen &&
+                        it != controllers.end() &&
+                        is_local_pad(it->second.get());
+                    const Uint8 back_btn = local_flip
+                                               ? SDL_CONTROLLER_BUTTON_START
+                                               : SDL_CONTROLLER_BUTTON_BACK;
+                    if (event.cbutton.button == back_btn && desktop.power_menu) {
+                        power_combo = true;
+                        desktop.handle(Action::Back);
+                        dirty = 3;
+                    }
                 }
             } else if (auto raw_action = translate(event); raw_action != Action::None) {
-                const Action action = invert_if_flipped(raw_action, desktop.flip_screen);
+                bool local_flip = false;
+                if (desktop.flip_screen && event.type == SDL_CONTROLLERBUTTONDOWN) {
+                    if (auto it = controllers.find(event.cbutton.which);
+                        it != controllers.end())
+                        local_flip = is_local_pad(it->second.get());
+                }
+                const Action action =
+                    local_flip ? rotate_local_pad(raw_action) : raw_action;
                 held = Action::None;
                 held_axis = false;
                 desktop.mouse_visible = false;
