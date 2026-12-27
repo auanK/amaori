@@ -199,6 +199,12 @@ void Renderer::draw(const Desktop& desktop) {
         draw_browser(desktop);
     if (desktop.settings_menu)
         draw_settings(desktop);
+    if (desktop.wifi_open)
+        draw_wifi(desktop);
+    if (desktop.osk_open)
+        draw_osk(desktop);
+    if (desktop.bt_open)
+        draw_bt(desktop);
     if (desktop.monitor_open)
         draw_monitor(desktop);
     if (desktop.power_menu)

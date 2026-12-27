@@ -11,6 +11,7 @@
 
 #ifndef _WIN32
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -154,6 +155,310 @@ void Desktop::refresh_system_info() {
         std::getline(dm, mode, '\0');
         sys_usb_peripheral = (mode == "peripheral");
     }
+    refresh_wifi_status();
+}
+
+namespace {
+#ifndef _WIN32
+std::string run_capture(const char* cmd) {
+    std::string out;
+    FILE* p = popen(cmd, "r");
+    if (!p)
+        return out;
+    char buf[256];
+    while (std::fgets(buf, sizeof(buf), p))
+        out += buf;
+    pclose(p);
+    return out;
+}
+
+int run_argv(std::initializer_list<const char*> args) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        int devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            close(devnull);
+        }
+        std::vector<char*> argv;
+        for (const char* a : args)
+            argv.push_back(const_cast<char*>(a));
+        argv.push_back(nullptr);
+        execvp(argv[0], argv.data());
+        _exit(127);
+    }
+    if (pid > 0) {
+        int st = 0;
+        waitpid(pid, &st, 0);
+        return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+    }
+    return -1;
+}
+
+std::string trim(std::string s) {
+    while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ' || s.back() == '\t'))
+        s.pop_back();
+    size_t i = 0;
+    while (i < s.size() && (s[i] == ' ' || s[i] == '\t'))
+        ++i;
+    return s.substr(i);
+}
+
+std::string escape_wpa(const std::string& s) {
+    std::string out;
+    for (char c : s) {
+        if (c == '\\' || c == '"')
+            out.push_back('\\');
+        out.push_back(c);
+    }
+    return out;
+}
+#endif
+
+constexpr std::array<std::array<char, 10>, 4> osk_lower = {{
+    {'1', '2', '3', '4', '5', '6', '7', '8', '9', '0'},
+    {'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'},
+    {'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', '-'},
+    {'z', 'x', 'c', 'v', 'b', 'n', 'm', '_', '.', '@'},
+}};
+constexpr std::array<std::array<char, 10>, 4> osk_upper = {{
+    {'!', '@', '#', '$', '%', '&', '*', '(', ')', '+'},
+    {'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P'},
+    {'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', '/'},
+    {'Z', 'X', 'C', 'V', 'B', 'N', 'M', '?', ':', '='},
+}};
+} // namespace
+
+void Desktop::refresh_wifi_status() {
+#ifndef _WIN32
+    std::error_code ec;
+    sys_wifi_present = std::filesystem::exists("/sys/class/net/wlan0", ec);
+    sys_wifi_ssid.clear();
+    sys_wifi_ip.clear();
+    sys_wifi_dbm = 0;
+    if (sys_wifi_present) {
+        std::istringstream ln(run_capture("/usr/sbin/iw dev wlan0 link 2>/dev/null"));
+        std::string line;
+        while (std::getline(ln, line)) {
+            line = trim(line);
+            if (line.starts_with("SSID: "))
+                sys_wifi_ssid = line.substr(6);
+            else if (line.starts_with("signal: "))
+                sys_wifi_dbm = std::atoi(line.substr(8).c_str());
+        }
+        std::istringstream ip(run_capture("/usr/sbin/ip -4 -o addr show wlan0 2>/dev/null"));
+        std::string tok;
+        while (ip >> tok) {
+            if (tok == "inet" && (ip >> tok)) {
+                auto sl = tok.find('/');
+                sys_wifi_ip = (sl == std::string::npos) ? tok : tok.substr(0, sl);
+                break;
+            }
+        }
+    }
+    sys_bt_present = std::filesystem::exists("/sys/class/bluetooth/hci0", ec);
+#endif
+}
+
+void Desktop::scan_wifi() {
+#ifndef _WIN32
+    wifi_nets.clear();
+    wifi_selected = 0;
+    refresh_wifi_status();
+    if (!sys_wifi_present) {
+        wifi_msg = portuguese ? "Dongle Wi-Fi não detectado." : "Wi-Fi dongle not detected.";
+        return;
+    }
+    run_argv({"/usr/sbin/rfkill", "unblock", "wifi"});
+    run_argv({"/usr/sbin/ip", "link", "set", "wlan0", "up"});
+    std::string raw = run_capture("/usr/sbin/iw dev wlan0 scan 2>/dev/null");
+    std::istringstream ss(raw);
+    std::string line;
+    WifiNet cur;
+    bool in_bss = false;
+    auto push_cur = [&]() {
+        if (!in_bss || cur.ssid.empty())
+            return;
+        for (auto& existing : wifi_nets) {
+            if (existing.ssid == cur.ssid) {
+                if (cur.dbm > existing.dbm)
+                    existing = cur;
+                return;
+            }
+        }
+        wifi_nets.push_back(cur);
+    };
+    while (std::getline(ss, line)) {
+        std::string t = trim(line);
+        if (t.starts_with("BSS ")) {
+            push_cur();
+            cur = WifiNet{};
+            cur.secured = false;
+            in_bss = true;
+        } else if (t.starts_with("signal: ")) {
+            cur.dbm = std::atoi(t.substr(8).c_str());
+        } else if (t.starts_with("SSID: ")) {
+            cur.ssid = t.substr(6);
+        } else if (t.starts_with("RSN:") || t.starts_with("WPA:") ||
+                   t.find("Privacy") != std::string::npos) {
+            cur.secured = true;
+        }
+    }
+    push_cur();
+    std::ranges::sort(wifi_nets, [](const WifiNet& a, const WifiNet& b) {
+        return a.dbm > b.dbm;
+    });
+    if (wifi_nets.size() > 16)
+        wifi_nets.resize(16);
+    wifi_msg = wifi_nets.empty()
+                   ? (portuguese ? "Nenhuma rede encontrada." : "No networks found.")
+                   : "";
+#endif
+}
+
+void Desktop::connect_wifi(const std::string& ssid, const std::string& psk, bool secured) {
+#ifndef _WIN32
+    std::ofstream out("/etc/wpa_supplicant/wpa_supplicant.conf", std::ios::trunc);
+    if (!out) {
+        wifi_msg = portuguese ? "Erro ao salvar wpa_supplicant.conf" : "Failed to save config";
+        return;
+    }
+    out << "ctrl_interface=DIR=/run/wpa_supplicant GROUP=netdev\n"
+        << "update_config=1\n"
+        << "country=BR\n\n"
+        << "network={\n"
+        << "\tssid=\"" << escape_wpa(ssid) << "\"\n";
+    if (secured && !psk.empty()) {
+        out << "\tpsk=\"" << escape_wpa(psk) << "\"\n"
+            << "\tkey_mgmt=WPA-PSK\n";
+    } else {
+        out << "\tkey_mgmt=NONE\n";
+    }
+    out << "}\n";
+    out.close();
+    chmod("/etc/wpa_supplicant/wpa_supplicant.conf", 0600);
+    run_argv({"/opt/amaori/wifi-up.sh", "wlan0"});
+    sleep(3);
+    refresh_wifi_status();
+    if (!sys_wifi_ssid.empty())
+        wifi_msg = (portuguese ? "Conectado: " : "Connected: ") + sys_wifi_ssid;
+    else
+        wifi_msg = portuguese ? "Tentando conectar... aguarde e atualize." : "Connecting... refresh shortly.";
+#else
+    (void)ssid;
+    (void)psk;
+    (void)secured;
+#endif
+}
+
+void Desktop::disconnect_wifi() {
+#ifndef _WIN32
+    run_argv({"/usr/sbin/wpa_cli", "-i", "wlan0", "terminate"});
+    run_argv({"/usr/sbin/ip", "addr", "flush", "dev", "wlan0"});
+    refresh_wifi_status();
+    wifi_msg = portuguese ? "Desconectado." : "Disconnected.";
+#endif
+}
+
+void Desktop::scan_bt() {
+#ifndef _WIN32
+    bt_devices.clear();
+    bt_selected = 0;
+    refresh_wifi_status();
+    if (!sys_bt_present) {
+        bt_msg = portuguese ? "Dongle Bluetooth não detectado." : "Bluetooth dongle not detected.";
+        return;
+    }
+    run_argv({"/usr/sbin/rfkill", "unblock", "bluetooth"});
+    run_argv({"/usr/bin/bluetoothctl", "power", "on"});
+    run_argv({"/usr/bin/timeout", "6", "/usr/bin/bluetoothctl", "scan", "on"});
+
+    auto parse_list = [&](const char* cmd, bool mark_paired) {
+        std::istringstream ss(run_capture(cmd));
+        std::string line;
+        while (std::getline(ss, line)) {
+            line = trim(line);
+            if (!line.starts_with("Device "))
+                continue;
+            auto sp = line.find(' ', 7);
+            if (sp == std::string::npos)
+                continue;
+            std::string mac = line.substr(7, sp - 7);
+            std::string name = line.substr(sp + 1);
+            bool found = false;
+            for (auto& d : bt_devices) {
+                if (d.mac == mac) {
+                    if (mark_paired) d.paired = true;
+                    if (!name.empty()) d.name = name;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found)
+                bt_devices.push_back({mac, name, mark_paired, false});
+        }
+    };
+    parse_list("/usr/bin/bluetoothctl paired-devices 2>/dev/null", true);
+    parse_list("/usr/bin/bluetoothctl devices 2>/dev/null", false);
+    for (auto& d : bt_devices) {
+        std::string cmd = std::string("/usr/bin/bluetoothctl info ") + d.mac + " 2>/dev/null";
+        if (d.mac.size() == 17) {
+            std::string info = run_capture(cmd.c_str());
+            if (info.find("Connected: yes") != std::string::npos)
+                d.connected = true;
+            if (info.find("Paired: yes") != std::string::npos)
+                d.paired = true;
+        }
+    }
+    if (bt_devices.size() > 14)
+        bt_devices.resize(14);
+    bt_msg = bt_devices.empty()
+                 ? (portuguese ? "Nenhum dispositivo encontrado." : "No devices found.")
+                 : "";
+#endif
+}
+
+void Desktop::toggle_bt_device(int idx) {
+#ifndef _WIN32
+    if (idx < 0 || idx >= static_cast<int>(bt_devices.size()))
+        return;
+    auto& d = bt_devices[idx];
+    if (d.connected) {
+        run_argv({"/usr/bin/bluetoothctl", "disconnect", d.mac.c_str()});
+        d.connected = false;
+        bt_msg = (portuguese ? "Desconectado: " : "Disconnected: ") + d.name;
+    } else {
+        if (!d.paired) {
+            run_argv({"/usr/bin/bluetoothctl", "pair", d.mac.c_str()});
+            run_argv({"/usr/bin/bluetoothctl", "trust", d.mac.c_str()});
+        }
+        int rc = run_argv({"/usr/bin/bluetoothctl", "connect", d.mac.c_str()});
+        if (rc == 0) {
+            d.paired = true;
+            d.connected = true;
+            bt_msg = (portuguese ? "Conectado: " : "Connected: ") + d.name;
+        } else {
+            bt_msg = (portuguese ? "Falha ao conectar: " : "Connect failed: ") + d.name;
+        }
+    }
+#else
+    (void)idx;
+#endif
+}
+
+void Desktop::remove_bt_device(int idx) {
+#ifndef _WIN32
+    if (idx < 0 || idx >= static_cast<int>(bt_devices.size()))
+        return;
+    run_argv({"/usr/bin/bluetoothctl", "remove", bt_devices[idx].mac.c_str()});
+    bt_msg = (portuguese ? "Removido: " : "Removed: ") + bt_devices[idx].name;
+    bt_devices.erase(bt_devices.begin() + idx);
+    if (bt_selected > 0)
+        --bt_selected;
+#else
+    (void)idx;
+#endif
 }
 
 void Desktop::refresh_monitor() {
@@ -420,9 +725,136 @@ void Desktop::handle(Action action) {
     if (action == Action::Select) {
         browser = false;
         settings_menu = false;
+        wifi_open = false;
+        osk_open = false;
+        bt_open = false;
         monitor_open = false;
         power_menu = true;
         power_selected = 0;
+        return;
+    }
+    if (osk_open) {
+        switch (action) {
+            case Action::Up:
+                osk_row = (osk_row + 4) % 5;
+                break;
+            case Action::Down:
+                osk_row = (osk_row + 1) % 5;
+                break;
+            case Action::Left:
+                osk_col = (osk_col + 9) % 10;
+                break;
+            case Action::Right:
+                osk_col = (osk_col + 1) % 10;
+                break;
+            case Action::Back:
+                osk_open = false;
+                break;
+            case Action::Y:
+                if (!osk_text.empty())
+                    osk_text.pop_back();
+                break;
+            case Action::X:
+                osk_shift = !osk_shift;
+                break;
+            case Action::Start:
+                osk_open = false;
+                connect_wifi(osk_target_ssid, osk_text, true);
+                break;
+            case Action::Accept:
+                if (osk_row < 4) {
+                    char c = (osk_shift ? osk_upper : osk_lower)[osk_row][osk_col];
+                    if (osk_text.size() < 64)
+                        osk_text.push_back(c);
+                } else {
+                    if (osk_col <= 2) {
+                        osk_shift = !osk_shift;
+                    } else if (osk_col <= 5) {
+                        if (osk_text.size() < 64)
+                            osk_text.push_back(' ');
+                    } else if (osk_col <= 7) {
+                        if (!osk_text.empty())
+                            osk_text.pop_back();
+                    } else {
+                        osk_open = false;
+                        connect_wifi(osk_target_ssid, osk_text, true);
+                    }
+                }
+                break;
+            default:
+                break;
+        }
+        return;
+    }
+    if (wifi_open) {
+        const int extra = sys_wifi_ssid.empty() ? 1 : 2;
+        const int count = extra + static_cast<int>(wifi_nets.size());
+        switch (action) {
+            case Action::Up:
+                wifi_selected = (wifi_selected + count - 1) % count;
+                break;
+            case Action::Down:
+                wifi_selected = (wifi_selected + 1) % count;
+                break;
+            case Action::Back:
+                wifi_open = false;
+                settings_menu = true;
+                refresh_system_info();
+                break;
+            case Action::Accept:
+                if (wifi_selected == 0) {
+                    scan_wifi();
+                } else if (!sys_wifi_ssid.empty() && wifi_selected == 1) {
+                    disconnect_wifi();
+                } else {
+                    int idx = wifi_selected - extra;
+                    if (idx >= 0 && idx < static_cast<int>(wifi_nets.size())) {
+                        const auto& net = wifi_nets[idx];
+                        if (net.secured) {
+                            osk_target_ssid = net.ssid;
+                            osk_text.clear();
+                            osk_row = 1;
+                            osk_col = 0;
+                            osk_shift = false;
+                            osk_open = true;
+                        } else {
+                            connect_wifi(net.ssid, "", false);
+                        }
+                    }
+                }
+                break;
+            default:
+                break;
+        }
+        return;
+    }
+    if (bt_open) {
+        const int count = 1 + static_cast<int>(bt_devices.size());
+        switch (action) {
+            case Action::Up:
+                bt_selected = (bt_selected + count - 1) % count;
+                break;
+            case Action::Down:
+                bt_selected = (bt_selected + 1) % count;
+                break;
+            case Action::Back:
+                bt_open = false;
+                settings_menu = true;
+                refresh_system_info();
+                break;
+            case Action::Y:
+                if (bt_selected > 0)
+                    remove_bt_device(bt_selected - 1);
+                break;
+            case Action::Accept:
+                if (bt_selected == 0)
+                    scan_bt();
+                else
+                    toggle_bt_device(bt_selected - 1);
+                break;
+            default:
+                break;
+        }
         return;
     }
     if (monitor_open) {
@@ -434,7 +866,7 @@ void Desktop::handle(Action action) {
         return;
     }
     if (settings_menu) {
-        constexpr int count = 9;
+        constexpr int count = 11;
         switch (action) {
             case Action::Up:
                 settings_selected = (settings_selected + count - 1) % count;
@@ -502,6 +934,18 @@ void Desktop::handle(Action action) {
                     flip_screen = !flip_screen;
                     save_settings();
                 } else if (settings_selected == 8) {
+                    settings_menu = false;
+                    wifi_open = true;
+                    wifi_selected = 0;
+                    wifi_msg.clear();
+                    refresh_wifi_status();
+                } else if (settings_selected == 9) {
+                    settings_menu = false;
+                    bt_open = true;
+                    bt_selected = 0;
+                    bt_msg.clear();
+                    refresh_wifi_status();
+                } else if (settings_selected == 10) {
                     settings_menu = false;
                     monitor_open = true;
                     refresh_monitor();

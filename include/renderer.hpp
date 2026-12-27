@@ -63,6 +63,9 @@ private:
     void draw_power_menu(const Desktop& desktop);
     void draw_browser(const Desktop& desktop);
     void draw_settings(const Desktop& desktop);
+    void draw_wifi(const Desktop& desktop);
+    void draw_osk(const Desktop& desktop);
+    void draw_bt(const Desktop& desktop);
     void draw_monitor(const Desktop& desktop);
     void draw_osd(const Desktop& desktop);
     void draw_cursor(const Desktop& desktop);

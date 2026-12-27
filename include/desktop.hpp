@@ -58,6 +58,19 @@ struct ProcInfo {
     long rss_kb = 0;
 };
 
+struct WifiNet {
+    std::string ssid;
+    int dbm = 0;
+    bool secured = true;
+};
+
+struct BtDevice {
+    std::string mac;
+    std::string name;
+    bool paired = false;
+    bool connected = false;
+};
+
 struct MonitorData {
     int cpu_total = 0;
     std::array<int, 4> cpu_core{0, 0, 0, 0};
@@ -98,6 +111,25 @@ struct Desktop {
     int sys_brightness = 60;
     int sys_volume = 75;
     bool sys_usb_peripheral = false;
+    bool sys_wifi_present = false;
+    std::string sys_wifi_ssid;
+    std::string sys_wifi_ip;
+    int sys_wifi_dbm = 0;
+    bool sys_bt_present = false;
+    bool wifi_open = false;
+    std::vector<WifiNet> wifi_nets;
+    int wifi_selected = 0;
+    std::string wifi_msg;
+    bool osk_open = false;
+    std::string osk_target_ssid;
+    std::string osk_text;
+    int osk_row = 0;
+    int osk_col = 0;
+    bool osk_shift = false;
+    bool bt_open = false;
+    std::vector<BtDevice> bt_devices;
+    int bt_selected = 0;
+    std::string bt_msg;
     bool flip_screen = false;
     std::string wallpaper;
     std::string osd_kind;
@@ -132,6 +164,13 @@ struct Desktop {
     void adjust_volume(int delta_pct);
     void adjust_clock(int delta_minutes);
     void switch_usb_mode();
+    void refresh_wifi_status();
+    void scan_wifi();
+    void connect_wifi(const std::string& ssid, const std::string& psk, bool secured);
+    void disconnect_wifi();
+    void scan_bt();
+    void toggle_bt_device(int idx);
+    void remove_bt_device(int idx);
     Library& shelf() {
         return collections.at(shortcut);
     }

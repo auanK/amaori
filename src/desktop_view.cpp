@@ -108,6 +108,8 @@ void Renderer::load_desktop() {
                       "volume-x",
                       "clock",
                       "usb",
+                      "wifi",
+                      "bluetooth",
                       "activity",
                       "power",
                       "rotate-cw",
@@ -316,14 +318,14 @@ void Renderer::draw_settings(const Desktop& desktop) {
     const bool pt = desktop.portuguese;
     const auto& colors = theme.palette;
     box(0, 0, width, height, 0, 175);
-    box(68, 34, 504, 412, 4);
-    box(70, 36, 500, 408, 1);
-    paint_ui("settings", 86, 50, colors[4]);
+    box(68, 22, 504, 436, 4);
+    box(70, 24, 500, 432, 1);
+    paint_ui("settings", 86, 36, colors[4]);
     text(pt ? "Configurações" : "Settings",
          heading,
-         {112, 44, 440, 30},
+         {112, 30, 440, 30},
          theme.foreground);
-    box(86, 80, 468, 1, 2);
+    box(86, 66, 468, 1, 2);
 
     auto now = std::time(nullptr);
     std::tm local{};
@@ -341,6 +343,13 @@ void Renderer::draw_settings(const Desktop& desktop) {
             : std::filesystem::path(desktop.wallpaper).filename().string();
     const std::string usb_val =
         desktop.sys_usb_peripheral ? "PC (MTP+SSH)" : "Host (OTG)";
+    const std::string wifi_val =
+        !desktop.sys_wifi_present ? (pt ? "Sem adaptador" : "No adapter")
+        : !desktop.sys_wifi_ssid.empty() ? desktop.sys_wifi_ssid
+        : (pt ? "Desconectado" : "Disconnected");
+    const std::string bt_val =
+        desktop.sys_bt_present ? (pt ? "Ligado" : "Ready")
+                               : (pt ? "Sem adaptador" : "No adapter");
 
     struct Row {
         const char* icon;
@@ -348,7 +357,7 @@ void Renderer::draw_settings(const Desktop& desktop) {
         std::string value;
         bool chevron;
     };
-    const std::array<Row, 9> rows = {{
+    const std::array<Row, 11> rows = {{
         {"palette",   pt ? "Tema" : "Theme", theme.name, false},
         {"image",     "Wallpaper", wp_val, true},
         {"globe",     pt ? "Idioma" : "Language", pt ? "Português (BR)" : "English", false},
@@ -357,34 +366,196 @@ void Renderer::draw_settings(const Desktop& desktop) {
         {"clock",     pt ? "Relógio" : "Clock", std::string(clock_buf) + "  (±1m / +1h)", false},
         {"usb",       pt ? "Modo USB" : "USB Mode", usb_val, false},
         {"rotate-cw", pt ? "Rotação" : "Rotation", desktop.flip_screen ? "180°" : "Normal", false},
+        {"wifi",      "Wi-Fi", wifi_val, true},
+        {"bluetooth", "Bluetooth", bt_val, true},
         {"activity",  pt ? "Monitor do Sistema" : "System Monitor", pt ? "Ao vivo" : "Live", true},
     }};
-    for (int i = 0; i < 9; ++i) {
-        const int y = 88 + i * 34;
+    for (int i = 0; i < 11; ++i) {
+        const int y = 74 + i * 31;
         const bool active = i == desktop.settings_selected;
         if (active)
-            box(86, y, 468, 30, 4);
-        paint_ui(rows[i].icon, 96, y + 6, active ? colors[0] : colors[4]);
+            box(86, y, 468, 28, 4);
+        paint_ui(rows[i].icon, 96, y + 5, active ? colors[0] : colors[4]);
         text(rows[i].name,
              caption,
-             {122, y, 200, 30},
+             {122, y - 1, 200, 28},
              active ? colors[0] : theme.foreground);
         const int val_w = rows[i].chevron ? 200 : 220;
         text(rows[i].value,
              caption,
-             {324, y, val_w, 30},
+             {324, y - 1, val_w, 28},
              active ? colors[0] : colors[4],
              1);
         if (rows[i].chevron)
-            paint_ui("chevron-right", 530, y + 6, active ? colors[0] : colors[4]);
+            paint_ui("chevron-right", 530, y + 5, active ? colors[0] : colors[4]);
     }
 
-    box(86, 400, 468, 1, 2);
+    box(86, 421, 468, 1, 2);
     const std::string hint =
         std::string("←/→ ") + (pt ? "Ajustar   ·   " : "Adjust   ·   ") +
         desktop.accept_key() + (pt ? " Selecionar   ·   " : " Select   ·   ") +
         desktop.back_key() + (pt ? " Voltar" : " Back");
-    text(hint, font, {86, 408, 468, 26}, colors[4], 0);
+    text(hint, font, {86, 428, 468, 22}, colors[4], 0);
+}
+
+void Renderer::draw_wifi(const Desktop& desktop) {
+    const bool pt = desktop.portuguese;
+    const auto& colors = theme.palette;
+    box(0, 0, width, height, 0, 195);
+    box(52, 30, 536, 420, 4);
+    box(54, 32, 532, 416, 1);
+
+    paint_ui("wifi", 70, 46, colors[4]);
+    text("Wi-Fi", heading, {96, 40, 140, 28}, theme.foreground);
+    std::string st;
+    if (!desktop.sys_wifi_present)
+        st = pt ? "Sem adaptador wlan0" : "No wlan0 adapter";
+    else if (!desktop.sys_wifi_ssid.empty())
+        st = desktop.sys_wifi_ssid + " · " + std::to_string(desktop.sys_wifi_dbm) +
+             " dBm" + (desktop.sys_wifi_ip.empty() ? "" : " · " + desktop.sys_wifi_ip);
+    else
+        st = pt ? "Desconectado" : "Disconnected";
+    text(st, font, {170, 45, 400, 22}, colors[4], 1);
+    box(70, 76, 500, 1, 2);
+
+    const int extra = desktop.sys_wifi_ssid.empty() ? 1 : 2;
+    const int total = extra + static_cast<int>(desktop.wifi_nets.size());
+    const int start = std::max(0, desktop.wifi_selected - 7);
+    int row_y = 86;
+    for (int i = start; i < total && row_y <= 358; ++i, row_y += 32) {
+        const bool active = i == desktop.wifi_selected;
+        if (active)
+            box(70, row_y, 500, 28, 4);
+        std::string left, right;
+        if (i == 0) {
+            left = pt ? "Escanear redes" : "Scan networks";
+            right = "iw scan";
+        } else if (!desktop.sys_wifi_ssid.empty() && i == 1) {
+            left = pt ? "Desconectar" : "Disconnect";
+            right = desktop.sys_wifi_ssid;
+        } else {
+            const auto& n = desktop.wifi_nets[i - extra];
+            left = n.ssid;
+            right = std::to_string(n.dbm) + " dBm · " +
+                    (n.secured ? "WPA" : (pt ? "Aberta" : "Open"));
+        }
+        text(left, caption, {82, row_y, 300, 28},
+             active ? colors[0] : theme.foreground);
+        text(right, font, {386, row_y + 2, 174, 24},
+             active ? colors[0] : colors[4], 1);
+    }
+
+    if (!desktop.wifi_msg.empty())
+        text(desktop.wifi_msg, font, {70, 386, 500, 22}, colors[3], 0);
+    box(70, 412, 500, 1, 2);
+    const std::string hint =
+        std::string(desktop.accept_key()) + (pt ? " Selecionar   ·   " : " Select   ·   ") +
+        desktop.back_key() + (pt ? " Voltar" : " Back");
+    text(hint, font, {70, 420, 500, 22}, colors[4], 0);
+}
+
+void Renderer::draw_osk(const Desktop& desktop) {
+    const bool pt = desktop.portuguese;
+    const auto& colors = theme.palette;
+    static constexpr std::array<std::array<char, 10>, 4> lower = {{
+        {'1', '2', '3', '4', '5', '6', '7', '8', '9', '0'},
+        {'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'},
+        {'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', '-'},
+        {'z', 'x', 'c', 'v', 'b', 'n', 'm', '_', '.', '@'},
+    }};
+    static constexpr std::array<std::array<char, 10>, 4> upper = {{
+        {'!', '@', '#', '$', '%', '&', '*', '(', ')', '+'},
+        {'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P'},
+        {'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', '/'},
+        {'Z', 'X', 'C', 'V', 'B', 'N', 'M', '?', ':', '='},
+    }};
+    box(0, 0, width, height, 0, 210);
+    box(46, 62, 548, 356, 4);
+    box(48, 64, 544, 352, 1);
+
+    text((pt ? "Senha: " : "Password: ") + desktop.osk_target_ssid,
+         heading, {68, 76, 504, 28}, theme.foreground);
+    box(68, 112, 504, 38, 0);
+    text(desktop.osk_text.empty() ? (pt ? "(digite a senha)" : "(type password)") : desktop.osk_text,
+         body, {80, 118, 480, 26},
+         desktop.osk_text.empty() ? colors[3] : theme.foreground);
+
+    const auto& grid = desktop.osk_shift ? upper : lower;
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 10; ++c) {
+            int x = 68 + c * 51;
+            int y = 166 + r * 42;
+            bool active = (desktop.osk_row == r && desktop.osk_col == c);
+            box(x, y, 46, 36, active ? 4 : 2);
+            char lbl[2]{grid[r][c], '\0'};
+            text(lbl, body, {x, y + 6, 46, 24},
+                 active ? colors[0] : theme.foreground, 0);
+        }
+    }
+    struct Act { int x, w; const char* lbl; int c0, c1; };
+    const std::array<Act, 4> acts = {{
+        {68, 148, desktop.osk_shift ? "SHIFT ON" : "Shift", 0, 2},
+        {221, 148, pt ? "Espaço" : "Space", 3, 5},
+        {374, 97, "<-", 6, 7},
+        {476, 97, "OK", 8, 9},
+    }};
+    for (const auto& a : acts) {
+        bool active = (desktop.osk_row == 4 &&
+                       desktop.osk_col >= a.c0 && desktop.osk_col <= a.c1);
+        box(a.x, 336, a.w, 36, active ? 4 : 2);
+        text(a.lbl, caption, {a.x, 342, a.w, 24},
+             active ? colors[0] : theme.foreground, 0);
+    }
+    text(pt ? "X Shift · Y Apagar · START Conectar · Voltar Cancelar"
+            : "X Shift · Y Delete · START Connect · Back Cancel",
+         font, {68, 384, 504, 22}, colors[4], 0);
+}
+
+void Renderer::draw_bt(const Desktop& desktop) {
+    const bool pt = desktop.portuguese;
+    const auto& colors = theme.palette;
+    box(0, 0, width, height, 0, 195);
+    box(52, 30, 536, 420, 4);
+    box(54, 32, 532, 416, 1);
+
+    paint_ui("bluetooth", 70, 46, colors[4]);
+    text("Bluetooth", heading, {96, 40, 200, 28}, theme.foreground);
+    text(desktop.sys_bt_present ? (pt ? "Adaptador hci0 ativo" : "hci0 ready")
+                                : (pt ? "Sem adaptador hci0" : "No hci0 adapter"),
+         font, {280, 45, 290, 22}, colors[4], 1);
+    box(70, 76, 500, 1, 2);
+
+    const int total = 1 + static_cast<int>(desktop.bt_devices.size());
+    const int start = std::max(0, desktop.bt_selected - 7);
+    int row_y = 86;
+    for (int i = start; i < total && row_y <= 358; ++i, row_y += 32) {
+        const bool active = i == desktop.bt_selected;
+        if (active)
+            box(70, row_y, 500, 28, 4);
+        std::string left, right;
+        if (i == 0) {
+            left = pt ? "Buscar dispositivos (6s)" : "Scan devices (6s)";
+            right = "bluetoothctl";
+        } else {
+            const auto& d = desktop.bt_devices[i - 1];
+            left = d.name.empty() ? d.mac : d.name;
+            right = d.connected ? (pt ? "Conectado" : "Connected")
+                  : d.paired    ? (pt ? "Pareado" : "Paired")
+                                : d.mac;
+        }
+        text(left, caption, {82, row_y, 320, 28},
+             active ? colors[0] : theme.foreground);
+        text(right, font, {404, row_y + 2, 156, 24},
+             active ? colors[0] : colors[4], 1);
+    }
+
+    if (!desktop.bt_msg.empty())
+        text(desktop.bt_msg, font, {70, 386, 500, 22}, colors[3], 0);
+    box(70, 412, 500, 1, 2);
+    const std::string hint =
+        std::string(desktop.accept_key()) + (pt ? " Parear/Conectar · Y Remover · " : " Pair/Connect · Y Remove · ") +
+        desktop.back_key() + (pt ? " Voltar" : " Back");
+    text(hint, font, {70, 420, 500, 22}, colors[4], 0);
 }
 
 void Renderer::draw_monitor(const Desktop& desktop) {
