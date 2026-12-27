@@ -150,6 +150,12 @@ int main() {
         check(b.settings_menu && b.settings_selected == 0, "Open Settings");
         b.handle(Action::Right);
         check(b.theme == 2, "Change theme in Settings");
+        b.settings_selected = 7;
+        b.handle(Action::Accept);
+        check(b.flip_screen, "Toggle 180 flip in Settings");
+        Desktop c;
+        c.load_settings(tmp);
+        check(c.flip_screen, "Persist 180 flip setting");
         b.handle(Action::Back);
         check(!b.settings_menu, "Close Settings");
         std::filesystem::remove(tmp);

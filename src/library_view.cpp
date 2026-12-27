@@ -353,6 +353,10 @@ void Renderer::click(Desktop& desktop, int x, int y) {
     if (desktop.hidden || desktop.power_menu || desktop.browser ||
         desktop.settings_menu || desktop.monitor_open)
         return;
+    if (desktop.flip_screen) {
+        x = width - 1 - x;
+        y = height - 1 - y;
+    }
     if (!desktop.library) {
         if (y >= 428 && x >= 5 && x < 5 + 54 * int(items.size())) {
             desktop.shortcut = (x - 5) / 54;

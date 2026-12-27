@@ -370,34 +370,35 @@ void Renderer::draw_settings(const Desktop& desktop) {
         std::string value;
         bool chevron;
     };
-    const std::array<Row, 8> rows = {{
-        {"palette",  pt ? "Tema" : "Theme", theme.name, false},
-        {"image",    "Wallpaper", wp_val, true},
-        {"globe",    pt ? "Idioma" : "Language", pt ? "Português (BR)" : "English", false},
-        {"sun",      pt ? "Brilho" : "Brightness", std::to_string(desktop.sys_brightness) + "%", false},
+    const std::array<Row, 9> rows = {{
+        {"palette",   pt ? "Tema" : "Theme", theme.name, false},
+        {"image",     "Wallpaper", wp_val, true},
+        {"globe",     pt ? "Idioma" : "Language", pt ? "Português (BR)" : "English", false},
+        {"sun",       pt ? "Brilho" : "Brightness", std::to_string(desktop.sys_brightness) + "%", false},
         {desktop.sys_volume == 0 ? "volume-x" : "volume-2", "Volume", std::to_string(desktop.sys_volume) + "%", false},
-        {"clock",    pt ? "Relógio" : "Clock", std::string(clock_buf) + "  (±1m / +1h)", false},
-        {"usb",      pt ? "Modo USB" : "USB Mode", usb_val, false},
-        {"activity", pt ? "Monitor do Sistema" : "System Monitor", pt ? "Ao vivo" : "Live", true},
+        {"clock",     pt ? "Relógio" : "Clock", std::string(clock_buf) + "  (±1m / +1h)", false},
+        {"usb",       pt ? "Modo USB" : "USB Mode", usb_val, false},
+        {"rotate-cw", pt ? "Rotação" : "Rotation", desktop.flip_screen ? "180°" : "Normal", false},
+        {"activity",  pt ? "Monitor do Sistema" : "System Monitor", pt ? "Ao vivo" : "Live", true},
     }};
-    for (int i = 0; i < 8; ++i) {
-        const int y = 90 + i * 38;
+    for (int i = 0; i < 9; ++i) {
+        const int y = 88 + i * 34;
         const bool active = i == desktop.settings_selected;
         if (active)
-            box(86, y, 468, 34, 4);
-        paint_ui(rows[i].icon, 96, y + 8, active ? colors[0] : colors[4]);
+            box(86, y, 468, 30, 4);
+        paint_ui(rows[i].icon, 96, y + 6, active ? colors[0] : colors[4]);
         text(rows[i].name,
              caption,
-             {122, y, 200, 34},
+             {122, y, 200, 30},
              active ? colors[0] : theme.foreground);
         const int val_w = rows[i].chevron ? 200 : 220;
         text(rows[i].value,
              caption,
-             {324, y, val_w, 34},
+             {324, y, val_w, 30},
              active ? colors[0] : colors[4],
              1);
         if (rows[i].chevron)
-            paint_ui("chevron-right", 530, y + 8, active ? colors[0] : colors[4]);
+            paint_ui("chevron-right", 530, y + 6, active ? colors[0] : colors[4]);
     }
 
     box(86, 400, 468, 1, 2);

@@ -41,6 +41,7 @@ private:
         body{nullptr, TTF_CloseFont}, heading{nullptr, TTF_CloseFont},
         display{nullptr, TTF_CloseFont};
     Texture wallpaper{nullptr, SDL_DestroyTexture};
+    Texture frame{nullptr, SDL_DestroyTexture};
     bool previewing = false;
     std::string loaded_wallpaper;
     bool wallpaper_loaded = false;

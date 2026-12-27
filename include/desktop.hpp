@@ -98,6 +98,7 @@ struct Desktop {
     int sys_brightness = 60;
     int sys_volume = 75;
     bool sys_usb_peripheral = false;
+    bool flip_screen = false;
     std::string wallpaper;
     std::string osd_kind;
     int osd_value = 0;

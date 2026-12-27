@@ -21,6 +21,25 @@
 #endif
 
 namespace {
+amaori::Action invert_if_flipped(amaori::Action a, bool flip) {
+    if (!flip)
+        return a;
+    using amaori::Action;
+    switch (a) {
+        case Action::Up:       return Action::Down;
+        case Action::Down:     return Action::Up;
+        case Action::Left:     return Action::Right;
+        case Action::Right:    return Action::Left;
+        case Action::Accept:   return Action::X;
+        case Action::X:        return Action::Accept;
+        case Action::Back:     return Action::Y;
+        case Action::Y:        return Action::Back;
+        case Action::Previous: return Action::Next;
+        case Action::Next:     return Action::Previous;
+        default:               return a;
+    }
+}
+
 struct Runtime {
     ~Runtime() {
         TTF_Quit();
@@ -312,15 +331,16 @@ amaori::PowerRequest run(int scale, amaori::Desktop& desktop) {
                     event.caxis.axis == SDL_CONTROLLER_AXIS_LEFTY) {
                     auto& stick = sticks[event.caxis.which];
                     const Action prev = stick.dir;
-                    const Action next =
+                    const Action raw_next =
                         stick.update(event.caxis.axis, event.caxis.value);
-                    if (next != prev) {
-                        if (next == Action::None) {
+                    if (raw_next != prev) {
+                        if (raw_next == Action::None) {
                             if (held_axis && event.caxis.which == pad) {
                                 held = Action::None;
                                 held_axis = false;
                             }
                         } else {
+                            const Action next = invert_if_flipped(raw_next, desktop.flip_screen);
                             held = Action::None;
                             held_axis = false;
                             if (desktop.library || desktop.browser) {
@@ -387,7 +407,8 @@ amaori::PowerRequest run(int scale, amaori::Desktop& desktop) {
                     desktop.handle(Action::Back);
                     dirty = 3;
                 }
-            } else if (auto action = translate(event); action != Action::None) {
+            } else if (auto raw_action = translate(event); raw_action != Action::None) {
+                const Action action = invert_if_flipped(raw_action, desktop.flip_screen);
                 held = Action::None;
                 held_axis = false;
                 desktop.mouse_visible = false;

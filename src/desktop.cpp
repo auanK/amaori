@@ -75,6 +75,8 @@ void Desktop::load_settings(const std::filesystem::path& file) {
         portuguese = it->get<bool>();
     if (auto it = data.find("wallpaper"); it != data.end() && it->is_string())
         wallpaper = it->get<std::string>();
+    if (auto it = data.find("flip_screen"); it != data.end() && it->is_boolean())
+        flip_screen = it->get<bool>();
 }
 
 void Desktop::save_settings() const {
@@ -90,8 +92,10 @@ void Desktop::save_settings() const {
     std::ofstream output(temporary);
     if (!output)
         return;
-    nlohmann::json data{
-        {"theme", theme}, {"portuguese", portuguese}, {"wallpaper", wallpaper}};
+    nlohmann::json data{{"theme", theme},
+                        {"portuguese", portuguese},
+                        {"wallpaper", wallpaper},
+                        {"flip_screen", flip_screen}};
     output << data.dump(4) << '\n';
     output.close();
     if (!output)
@@ -447,7 +451,7 @@ void Desktop::handle(Action action) {
         return;
     }
     if (settings_menu) {
-        constexpr int count = 8;
+        constexpr int count = 9;
         switch (action) {
             case Action::Up:
                 settings_selected = (settings_selected + count - 1) % count;
@@ -475,6 +479,9 @@ void Desktop::handle(Action action) {
                     adjust_volume(dir * 5);
                 } else if (settings_selected == 5) {
                     adjust_clock(dir);
+                } else if (settings_selected == 7) {
+                    flip_screen = !flip_screen;
+                    save_settings();
                 }
                 break;
             }
@@ -509,6 +516,9 @@ void Desktop::handle(Action action) {
                 } else if (settings_selected == 6) {
                     switch_usb_mode();
                 } else if (settings_selected == 7) {
+                    flip_screen = !flip_screen;
+                    save_settings();
+                } else if (settings_selected == 8) {
                     settings_menu = false;
                     monitor_open = true;
                     refresh_monitor();

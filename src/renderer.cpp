@@ -145,6 +145,33 @@ void Renderer::draw(const Desktop& desktop) {
         loaded_wallpaper = desktop.wallpaper;
         wallpaper_loaded = true;
     }
+    const bool flipping = desktop.flip_screen;
+    if (flipping && !frame) {
+        frame.reset(SDL_CreateTexture(canvas,
+                                      SDL_PIXELFORMAT_RGBA8888,
+                                      SDL_TEXTUREACCESS_TARGET,
+                                      width,
+                                      height));
+        if (frame)
+            SDL_SetTextureBlendMode(frame.get(), SDL_BLENDMODE_NONE);
+    }
+    const bool use_target = flipping && frame;
+    if (use_target)
+        SDL_SetRenderTarget(canvas, frame.get());
+
+    auto finish = [&] {
+        if (use_target) {
+            SDL_SetRenderTarget(canvas, nullptr);
+            SDL_RenderCopyEx(canvas,
+                             frame.get(),
+                             nullptr,
+                             nullptr,
+                             180.0,
+                             nullptr,
+                             SDL_FLIP_NONE);
+        }
+    };
+
     if (desktop.library) {
         draw_library(desktop);
         if (desktop.power_menu)
@@ -153,6 +180,7 @@ void Renderer::draw(const Desktop& desktop) {
             draw_osd(desktop);
         if (desktop.mouse_visible)
             draw_cursor(desktop);
+        finish();
         return;
     }
     if (collection != -1) {
@@ -179,5 +207,6 @@ void Renderer::draw(const Desktop& desktop) {
         draw_osd(desktop);
     if (desktop.mouse_visible)
         draw_cursor(desktop);
+    finish();
 }
 } // namespace amaori
