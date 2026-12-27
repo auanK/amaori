@@ -221,39 +221,22 @@ void Desktop::refresh_monitor() {
     m.swap_total_mb = swap_total;
     m.swap_used_mb = std::max(0L, swap_total - swap_free);
 
-    // Battery (voltage_now curve + current_now)
+    // Battery (RK817 fuel-gauge capacity + live voltage/current)
     m.bat_pct = -1;
     m.bat_v = 0.0;
     m.bat_ma = 0;
     m.bat_charging = false;
+    int cap = read_sys_int("/sys/class/power_supply/battery/capacity", -1);
+    if (cap >= 0 && cap <= 100)
+        m.bat_pct = cap;
     int uv = read_sys_int("/sys/class/power_supply/battery/voltage_now", -1);
     if (uv >= 2500000 && uv <= 4600000) {
         m.bat_v = double(uv) / 1000000.0;
-        int mv = uv / 1000;
         if (FILE* sf = std::fopen("/sys/class/power_supply/battery/status", "r")) {
             char st[32]{};
-            if (std::fscanf(sf, "%31s", st) == 1 && st[0] == 'C') {
+            if (std::fscanf(sf, "%31s", st) == 1 && st[0] == 'C')
                 m.bat_charging = true;
-                mv -= 100;
-            }
             std::fclose(sf);
-        }
-        constexpr std::array<std::pair<int, int>, 11> curve = {{
-            {3450, 0}, {3580, 10}, {3670, 20}, {3720, 30}, {3760, 40},
-            {3800, 50}, {3850, 60}, {3920, 70}, {4010, 80}, {4100, 90},
-            {4200, 100},
-        }};
-        if (mv <= curve.front().first) m.bat_pct = 0;
-        else if (mv >= curve.back().first) m.bat_pct = 100;
-        else {
-            for (size_t i = 1; i < curve.size(); ++i) {
-                if (mv <= curve[i].first) {
-                    int v0 = curve[i - 1].first, p0 = curve[i - 1].second;
-                    int v1 = curve[i].first, p1 = curve[i].second;
-                    m.bat_pct = p0 + (mv - v0) * (p1 - p0) / (v1 - v0);
-                    break;
-                }
-            }
         }
         int ua = read_sys_int("/sys/class/power_supply/battery/current_now", 0);
         m.bat_ma = ua / 1000;

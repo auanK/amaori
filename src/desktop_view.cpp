@@ -148,39 +148,17 @@ void Renderer::draw_status() {
     if (cached_bat < 0 || now_ticks - cached_at >= 10000) {
         cached_at = now_ticks;
         cached_chg = false;
-        if (FILE* f = std::fopen("/sys/class/power_supply/battery/voltage_now", "r")) {
-            long uv = 0;
-            if (std::fscanf(f, "%ld", &uv) == 1 && uv >= 2500000 && uv <= 4600000) {
-                int mv = static_cast<int>(uv / 1000);
-                if (FILE* sf = std::fopen("/sys/class/power_supply/battery/status", "r")) {
-                    char st[32]{};
-                    if (std::fscanf(sf, "%31s", st) == 1 && st[0] == 'C') {
-                        cached_chg = true;
-                        mv -= 100;
-                    }
-                    std::fclose(sf);
-                }
-                constexpr std::array<std::pair<int, int>, 11> curve = {{
-                    {3450, 0}, {3580, 10}, {3670, 20}, {3720, 30}, {3760, 40},
-                    {3800, 50}, {3850, 60}, {3920, 70}, {4010, 80}, {4100, 90},
-                    {4200, 100},
-                }};
-                if (mv <= curve.front().first) {
-                    cached_bat = 0;
-                } else if (mv >= curve.back().first) {
-                    cached_bat = 100;
-                } else {
-                    for (size_t i = 1; i < curve.size(); ++i) {
-                        if (mv <= curve[i].first) {
-                            int v0 = curve[i - 1].first, p0 = curve[i - 1].second;
-                            int v1 = curve[i].first, p1 = curve[i].second;
-                            cached_bat = p0 + (mv - v0) * (p1 - p0) / (v1 - v0);
-                            break;
-                        }
-                    }
-                }
-            }
+        if (FILE* f = std::fopen("/sys/class/power_supply/battery/capacity", "r")) {
+            int cap = -1;
+            if (std::fscanf(f, "%d", &cap) == 1 && cap >= 0 && cap <= 100)
+                cached_bat = cap;
             std::fclose(f);
+        }
+        if (FILE* sf = std::fopen("/sys/class/power_supply/battery/status", "r")) {
+            char st[32]{};
+            if (std::fscanf(sf, "%31s", st) == 1 && st[0] == 'C')
+                cached_chg = true;
+            std::fclose(sf);
         }
     }
     int battery = cached_bat;
