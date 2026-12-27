@@ -429,7 +429,7 @@ void Renderer::draw_wifi(const Desktop& desktop) {
         std::string left, right;
         if (i == 0) {
             left = pt ? "Escanear redes" : "Scan networks";
-            right = "iw scan";
+            right = "wpa_cli";
         } else if (!desktop.sys_wifi_ssid.empty() && i == 1) {
             left = pt ? "Desconectar" : "Disconnect";
             right = desktop.sys_wifi_ssid;

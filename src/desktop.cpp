@@ -272,40 +272,54 @@ void Desktop::scan_wifi() {
     }
     run_argv({"/usr/sbin/rfkill", "unblock", "wifi"});
     run_argv({"/usr/sbin/ip", "link", "set", "wlan0", "up"});
-    std::string raw = run_capture("/usr/sbin/iw dev wlan0 scan 2>/dev/null");
+    // Ensure wpa_supplicant is running (never call `iw scan` while it holds rtl8188fu!)
+    if (run_argv({"/usr/bin/timeout", "2", "/usr/sbin/wpa_cli", "-i", "wlan0", "ping"}) != 0) {
+        run_argv({"/usr/sbin/wpa_supplicant", "-B", "-i", "wlan0",
+                  "-c", "/etc/wpa_supplicant/wpa_supplicant.conf",
+                  "-P", "/run/wpa_supplicant-wlan0.pid"});
+        sleep(1);
+    }
+    run_argv({"/usr/bin/timeout", "3", "/usr/sbin/wpa_cli", "-i", "wlan0", "scan"});
+    sleep(2);
+    std::string raw = run_capture("/usr/bin/timeout 4 /usr/sbin/wpa_cli -i wlan0 scan_results 2>/dev/null");
     std::istringstream ss(raw);
     std::string line;
-    WifiNet cur;
-    bool in_bss = false;
-    auto push_cur = [&]() {
-        if (!in_bss || cur.ssid.empty())
-            return;
+    std::getline(ss, line); // header
+    while (std::getline(ss, line)) {
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        std::vector<std::string> cols;
+        size_t pos = 0;
+        for (int c = 0; c < 4; ++c) {
+            auto tab = line.find('\t', pos);
+            if (tab == std::string::npos)
+                break;
+            cols.push_back(line.substr(pos, tab - pos));
+            pos = tab + 1;
+        }
+        if (cols.size() < 4 || pos >= line.size())
+            continue;
+        std::string ssid = trim(line.substr(pos));
+        if (ssid.empty() || ssid.starts_with("\\x00"))
+            continue;
+        int dbm = std::atoi(cols[2].c_str());
+        bool secured = cols[3].find("WPA") != std::string::npos ||
+                       cols[3].find("WEP") != std::string::npos ||
+                       cols[3].find("RSN") != std::string::npos;
+        bool updated = false;
         for (auto& existing : wifi_nets) {
-            if (existing.ssid == cur.ssid) {
-                if (cur.dbm > existing.dbm)
-                    existing = cur;
-                return;
+            if (existing.ssid == ssid) {
+                if (dbm > existing.dbm) {
+                    existing.dbm = dbm;
+                    existing.secured = secured;
+                }
+                updated = true;
+                break;
             }
         }
-        wifi_nets.push_back(cur);
-    };
-    while (std::getline(ss, line)) {
-        std::string t = trim(line);
-        if (t.starts_with("BSS ")) {
-            push_cur();
-            cur = WifiNet{};
-            cur.secured = false;
-            in_bss = true;
-        } else if (t.starts_with("signal: ")) {
-            cur.dbm = std::atoi(t.substr(8).c_str());
-        } else if (t.starts_with("SSID: ")) {
-            cur.ssid = t.substr(6);
-        } else if (t.starts_with("RSN:") || t.starts_with("WPA:") ||
-                   t.find("Privacy") != std::string::npos) {
-            cur.secured = true;
-        }
+        if (!updated)
+            wifi_nets.push_back({ssid, dbm, secured});
     }
-    push_cur();
     std::ranges::sort(wifi_nets, [](const WifiNet& a, const WifiNet& b) {
         return a.dbm > b.dbm;
     });
