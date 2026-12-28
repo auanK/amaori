@@ -551,14 +551,11 @@ void Desktop::refresh_monitor() {
     m.swap_total_mb = swap_total;
     m.swap_used_mb = std::max(0L, swap_total - swap_free);
 
-    // Battery (RK817 fuel-gauge capacity + live voltage/current)
+    // Battery (IR-compensated voltage_now against R36H RK817 ocv_table)
     m.bat_pct = -1;
     m.bat_v = 0.0;
     m.bat_ma = 0;
     m.bat_charging = false;
-    int cap = read_sys_int("/sys/class/power_supply/battery/capacity", -1);
-    if (cap >= 0 && cap <= 100)
-        m.bat_pct = cap;
     int uv = read_sys_int("/sys/class/power_supply/battery/voltage_now", -1);
     if (uv >= 2500000 && uv <= 4600000) {
         m.bat_v = double(uv) / 1000000.0;
@@ -570,6 +567,7 @@ void Desktop::refresh_monitor() {
         }
         int ua = read_sys_int("/sys/class/power_supply/battery/current_now", 0);
         m.bat_ma = ua / 1000;
+        m.bat_pct = estimate_battery_pct(uv, ua);
     }
 
     // Uptime

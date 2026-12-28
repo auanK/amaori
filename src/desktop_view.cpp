@@ -150,11 +150,25 @@ void Renderer::draw_status() {
     if (cached_bat < 0 || now_ticks - cached_at >= 10000) {
         cached_at = now_ticks;
         cached_chg = false;
-        if (FILE* f = std::fopen("/sys/class/power_supply/battery/capacity", "r")) {
-            int cap = -1;
-            if (std::fscanf(f, "%d", &cap) == 1 && cap >= 0 && cap <= 100)
-                cached_bat = cap;
+        int uv = -1, ua = 0;
+        if (FILE* f = std::fopen("/sys/class/power_supply/battery/voltage_now", "r")) {
+            if (std::fscanf(f, "%d", &uv) != 1)
+                uv = -1;
             std::fclose(f);
+        }
+        if (FILE* f = std::fopen("/sys/class/power_supply/battery/current_now", "r")) {
+            if (std::fscanf(f, "%d", &ua) != 1)
+                ua = 0;
+            std::fclose(f);
+        }
+        if (int pct = estimate_battery_pct(uv, ua); pct >= 0) {
+            // Step at most +/-1% per 10s refresh to avoid flicker under load spikes.
+            if (cached_bat < 0)
+                cached_bat = pct;
+            else if (pct < cached_bat)
+                cached_bat = std::max(pct, cached_bat - 1);
+            else if (pct > cached_bat)
+                cached_bat = std::min(pct, cached_bat + 1);
         }
         if (FILE* sf = std::fopen("/sys/class/power_supply/battery/status", "r")) {
             char st[32]{};

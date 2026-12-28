@@ -10,6 +10,29 @@
 
 namespace amaori {
 inline constexpr int width = 640, height = 480;
+
+// Estimate battery % from live voltage/current using R36H RK817 DT ocv_table
+// (bat_res = 100 mOhm). Kernel capacity sysfs gets stuck at 100% on this board.
+inline int estimate_battery_pct(int uv, int ua) {
+    if (uv < 2500000 || uv > 4600000)
+        return -1;
+    const int ocv_mv = (uv - (ua / 10)) / 1000;
+    constexpr std::array<int, 21> ocv = {
+        3165, 3220, 3280, 3330, 3380, 3430, 3480, 3530, 3580, 3630, 3670,
+        3710, 3750, 3790, 3830, 3870, 3910, 3950, 3990, 3995, 4000,
+    };
+    if (ocv_mv <= ocv.front())
+        return 0;
+    if (ocv_mv >= ocv.back())
+        return 100;
+    for (size_t i = 1; i < ocv.size(); ++i) {
+        if (ocv_mv <= ocv[i]) {
+            const int v0 = ocv[i - 1], v1 = ocv[i];
+            return static_cast<int>((i - 1) * 5) + (ocv_mv - v0) * 5 / (v1 - v0);
+        }
+    }
+    return 100;
+}
 inline constexpr std::array shortcuts{
     "Visual Novels", "Games", "Apps", "Files", "Terminal", "Settings"};
 inline constexpr std::array shortcuts_pt{"Visual Novels",
