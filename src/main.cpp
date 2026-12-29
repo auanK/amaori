@@ -302,9 +302,20 @@ amaori::PowerRequest run(int scale, amaori::Desktop& desktop) {
             struct stat st{};
             if (stat("/run/amaori-osd", &st) == 0 &&
                 (st.st_mtim.tv_sec != osd_mtime || st.st_mtim.tv_nsec != osd_nsec)) {
+                const bool first = (osd_mtime == 0 && osd_nsec == 0);
                 osd_mtime = st.st_mtim.tv_sec;
                 osd_nsec = st.st_mtim.tv_nsec;
-                if (FILE* f = std::fopen("/run/amaori-osd", "r")) {
+                if (first && (std::time(nullptr) - st.st_mtim.tv_sec > 3)) {
+                    // Ignore stale OSD left behind before this process started.
+                    if (FILE* f = std::fopen("/run/amaori-osd", "r")) {
+                        char kind[16]{};
+                        int val = 0;
+                        long long stamp = 0;
+                        if (std::fscanf(f, "%15s %d %lld", kind, &val, &stamp) == 3)
+                            osd_stamp = stamp;
+                        std::fclose(f);
+                    }
+                } else if (FILE* f = std::fopen("/run/amaori-osd", "r")) {
                     char kind[16]{};
                     int val = 0;
                     long long stamp = 0;

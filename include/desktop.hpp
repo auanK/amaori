@@ -160,6 +160,7 @@ struct Desktop {
     int bt_selected = 0;
     std::string bt_msg;
     bool stream_open = false;
+    bool stream_opts_open = false; // false: hosts/apps, true: advanced stream options
     std::vector<StreamHost> stream_hosts;
     std::vector<std::string> stream_apps;
     int stream_selected = 0;
@@ -168,8 +169,16 @@ struct Desktop {
     int stream_paired = 0; // 0: unknown/offline, 1: unpaired, 2: paired
     std::string stream_pin;
     int stream_pair_pid = -1;
+    int stream_res = 0;        // 0: 640x480, 1: 640x360, 2: 854x480, 3: 1280x720
     int stream_fps = 30;
     int stream_bitrate = 3500;
+    int stream_codec = 0;      // 0: h264, 1: h265, 2: auto
+    bool stream_local_audio = false;
+    int stream_packetsize = 0; // 0: auto, 1024, 1392
+    int stream_remote = 0;     // 0: auto, 1: no, 2: yes
+    bool stream_nosops = true;
+    bool stream_quit_after = false;
+    bool stream_mouse_emul = true;
     std::string stream_msg;
     bool flip_screen = false;
     bool ui_sounds = true;
@@ -218,6 +227,8 @@ struct Desktop {
     void start_stream_pair(const std::string& ip);
     void stop_stream_pair();
     bool poll_stream_pair();
+    void unpair_stream_host();
+    void quit_stream_app();
     void launch_stream(const std::string& app);
     Library& shelf() {
         return collections.at(shortcut);

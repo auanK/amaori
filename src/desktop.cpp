@@ -83,12 +83,28 @@ void Desktop::load_settings(const std::filesystem::path& file) {
         ui_sounds = it->get<bool>();
     if (auto it = data.find("stream_host"); it != data.end() && it->is_string())
         stream_host_ip = it->get<std::string>();
+    if (auto it = data.find("stream_res"); it != data.end() && it->is_number_integer())
+        stream_res = std::clamp(it->get<int>(), 0, 3);
     if (auto it = data.find("stream_fps"); it != data.end() && it->is_number_integer()) {
         int v = it->get<int>();
         stream_fps = (v == 60) ? 60 : 30;
     }
     if (auto it = data.find("stream_bitrate"); it != data.end() && it->is_number_integer())
         stream_bitrate = std::clamp(it->get<int>(), 1000, 20000);
+    if (auto it = data.find("stream_codec"); it != data.end() && it->is_number_integer())
+        stream_codec = std::clamp(it->get<int>(), 0, 2);
+    if (auto it = data.find("stream_local_audio"); it != data.end() && it->is_boolean())
+        stream_local_audio = it->get<bool>();
+    if (auto it = data.find("stream_packetsize"); it != data.end() && it->is_number_integer())
+        stream_packetsize = it->get<int>();
+    if (auto it = data.find("stream_remote"); it != data.end() && it->is_number_integer())
+        stream_remote = std::clamp(it->get<int>(), 0, 2);
+    if (auto it = data.find("stream_nosops"); it != data.end() && it->is_boolean())
+        stream_nosops = it->get<bool>();
+    if (auto it = data.find("stream_quit_after"); it != data.end() && it->is_boolean())
+        stream_quit_after = it->get<bool>();
+    if (auto it = data.find("stream_mouse_emul"); it != data.end() && it->is_boolean())
+        stream_mouse_emul = it->get<bool>();
 }
 
 void Desktop::save_settings() const {
@@ -110,8 +126,16 @@ void Desktop::save_settings() const {
                         {"flip_screen", flip_screen},
                         {"ui_sounds", ui_sounds},
                         {"stream_host", stream_host_ip},
+                        {"stream_res", stream_res},
                         {"stream_fps", stream_fps},
-                        {"stream_bitrate", stream_bitrate}};
+                        {"stream_bitrate", stream_bitrate},
+                        {"stream_codec", stream_codec},
+                        {"stream_local_audio", stream_local_audio},
+                        {"stream_packetsize", stream_packetsize},
+                        {"stream_remote", stream_remote},
+                        {"stream_nosops", stream_nosops},
+                        {"stream_quit_after", stream_quit_after},
+                        {"stream_mouse_emul", stream_mouse_emul}};
     output << data.dump(4) << '\n';
     output.close();
     if (!output)
@@ -831,9 +855,56 @@ bool Desktop::poll_stream_pair() {
 #endif
 }
 
+void Desktop::unpair_stream_host() {
+#ifndef _WIN32
+    if (!is_safe_host(stream_host_ip))
+        return;
+    stop_stream_pair();
+    std::filesystem::path keys = root / "apps" / "moonlight" / "keys";
+    auto [rc, out] = run_argv_capture({
+        "/usr/bin/timeout", "5", "/usr/local/bin/moonlight",
+        "unpair", "-keydir", keys.c_str(), stream_host_ip.c_str()});
+    (void)rc;
+    (void)out;
+    // Remove local client keys only for clean re-pair if user requested unpair
+    std::error_code ec;
+    std::filesystem::remove(root / "apps" / "moonlight" / "host.txt", ec);
+    stream_apps.clear();
+    stream_paired = 1;
+    stream_opts_open = false;
+    stream_selected = 0;
+    stream_msg = portuguese ? "PC despareado. Você pode parear novamente."
+                            : "PC unpaired. You can pair again.";
+#endif
+}
+
+void Desktop::quit_stream_app() {
+#ifndef _WIN32
+    if (!is_safe_host(stream_host_ip))
+        return;
+    std::filesystem::path keys = root / "apps" / "moonlight" / "keys";
+    auto [rc, out] = run_argv_capture({
+        "/usr/bin/timeout", "5", "/usr/local/bin/moonlight",
+        "quit", "-keydir", keys.c_str(), stream_host_ip.c_str()});
+    (void)out;
+    stream_msg = (rc == 0)
+                     ? (portuguese ? "App encerrado no PC." : "App closed on PC.")
+                     : (portuguese ? "Nenhum app ativo ou falha ao encerrar."
+                                   : "No active app or quit failed.");
+#endif
+}
+
 void Desktop::launch_stream(const std::string& app) {
     if (!is_safe_host(stream_host_ip))
         return;
+    static constexpr std::array<int, 4> kW = {640, 640, 854, 1280};
+    static constexpr std::array<int, 4> kH = {480, 360, 480, 720};
+    static constexpr std::array<const char*, 3> kCodec = {"h264", "h265", "auto"};
+    static constexpr std::array<const char*, 3> kRemote = {"auto", "no", "yes"};
+    const int ri = std::clamp(stream_res, 0, 3);
+    const int ci = std::clamp(stream_codec, 0, 2);
+    const int mi = std::clamp(stream_remote, 0, 2);
+
     std::error_code ec;
     auto dir = root / "apps" / "moonlight";
     std::filesystem::create_directories(dir, ec);
@@ -846,6 +917,20 @@ void Desktop::launch_stream(const std::string& app) {
     write_val("app.txt", app);
     write_val("fps.txt", std::to_string(stream_fps));
     write_val("bitrate.txt", std::to_string(stream_bitrate));
+    {
+        std::ofstream cfg(dir / "options.cfg", std::ios::trunc);
+        if (cfg) {
+            cfg << "WIDTH=" << kW[ri] << '\n'
+                << "HEIGHT=" << kH[ri] << '\n'
+                << "CODEC=" << kCodec[ci] << '\n'
+                << "LOCALAUDIO=" << (stream_local_audio ? 1 : 0) << '\n'
+                << "PACKETSIZE=" << stream_packetsize << '\n'
+                << "REMOTE=" << kRemote[mi] << '\n'
+                << "NOSOPS=" << (stream_nosops ? 1 : 0) << '\n'
+                << "QUITAFTER=" << (stream_quit_after ? 1 : 0) << '\n'
+                << "NOMOUSEEMUL=" << (stream_mouse_emul ? 0 : 1) << '\n';
+        }
+    }
     save_settings();
     launch_target = dir / "launch.sh";
     launch_arg.clear();
@@ -1119,6 +1204,7 @@ void Desktop::handle(Action action) {
         osk_open = false;
         bt_open = false;
         stream_open = false;
+        stream_opts_open = false;
         stop_stream_pair();
         monitor_open = false;
         power_menu = true;
@@ -1256,23 +1342,81 @@ void Desktop::handle(Action action) {
         return;
     }
     if (stream_open) {
+        if (stream_opts_open) {
+            constexpr int count = 12;
+            if (stream_selected >= count)
+                stream_selected = 0;
+            auto adjust_opt = [&](int dir) {
+                if (stream_selected == 0) {
+                    stream_res = (stream_res + 4 + dir) % 4;
+                } else if (stream_selected == 1) {
+                    stream_fps = (stream_fps == 30) ? 60 : 30;
+                } else if (stream_selected == 2) {
+                    constexpr std::array<int, 6> brs = {1500, 2500, 3500, 5000, 8000, 12000};
+                    int idx = 2;
+                    for (int i = 0; i < 6; ++i)
+                        if (brs[i] == stream_bitrate) idx = i;
+                    stream_bitrate = brs[(idx + 6 + dir) % 6];
+                } else if (stream_selected == 3) {
+                    stream_codec = (stream_codec + 3 + dir) % 3;
+                } else if (stream_selected == 4) {
+                    stream_local_audio = !stream_local_audio;
+                } else if (stream_selected == 5) {
+                    constexpr std::array<int, 3> pks = {0, 1024, 1392};
+                    int idx = 0;
+                    for (int i = 0; i < 3; ++i)
+                        if (pks[i] == stream_packetsize) idx = i;
+                    stream_packetsize = pks[(idx + 3 + dir) % 3];
+                } else if (stream_selected == 6) {
+                    stream_remote = (stream_remote + 3 + dir) % 3;
+                } else if (stream_selected == 7) {
+                    stream_nosops = !stream_nosops;
+                } else if (stream_selected == 8) {
+                    stream_quit_after = !stream_quit_after;
+                } else if (stream_selected == 9) {
+                    stream_mouse_emul = !stream_mouse_emul;
+                }
+                save_settings();
+            };
+            switch (action) {
+                case Action::Up:
+                    stream_selected = (stream_selected + count - 1) % count;
+                    break;
+                case Action::Down:
+                    stream_selected = (stream_selected + 1) % count;
+                    break;
+                case Action::Left:
+                case Action::Right:
+                    if (stream_selected < 10)
+                        adjust_opt(action == Action::Right ? 1 : -1);
+                    break;
+                case Action::Back:
+                case Action::X:
+                    stream_opts_open = false;
+                    stream_selected = 2;
+                    break;
+                case Action::Accept:
+                    if (stream_selected < 10)
+                        adjust_opt(1);
+                    else if (stream_selected == 10)
+                        quit_stream_app();
+                    else if (stream_selected == 11)
+                        unpair_stream_host();
+                    break;
+                default:
+                    break;
+            }
+            return;
+        }
         const bool pairing = stream_pair_pid > 0;
         const bool apps_mode = !pairing && stream_paired == 2 && !stream_apps.empty();
         const bool pair_mode = !pairing && stream_paired == 1 && !stream_host_ip.empty();
-        const int extra = pairing ? 4 : (pair_mode ? 5 : 4);
-        const int count = pairing ? 4
-                        : apps_mode ? (4 + static_cast<int>(stream_apps.size()))
+        const int extra = pairing ? 3 : (pair_mode ? 4 : 3);
+        const int count = pairing ? 3
+                        : apps_mode ? (3 + static_cast<int>(stream_apps.size()))
                                     : (extra + static_cast<int>(stream_hosts.size()));
         if (stream_selected >= count)
             stream_selected = 0;
-        auto cycle_bitrate = [&](int dir) {
-            constexpr std::array<int, 4> brs = {2500, 3500, 5000, 8000};
-            int idx = 1;
-            for (int i = 0; i < 4; ++i)
-                if (brs[i] == stream_bitrate) idx = i;
-            stream_bitrate = brs[(idx + 4 + dir) % 4];
-            save_settings();
-        };
         switch (action) {
             case Action::Up:
                 stream_selected = (stream_selected + count - 1) % count;
@@ -1280,17 +1424,12 @@ void Desktop::handle(Action action) {
             case Action::Down:
                 stream_selected = (stream_selected + 1) % count;
                 break;
-            case Action::Left:
-            case Action::Right: {
-                int dir = (action == Action::Right) ? 1 : -1;
-                if (stream_selected == 2) {
-                    stream_fps = (stream_fps == 30) ? 60 : 30;
-                    save_settings();
-                } else if (stream_selected == 3) {
-                    cycle_bitrate(dir);
+            case Action::X:
+                if (!pairing) {
+                    stream_opts_open = true;
+                    stream_selected = 0;
                 }
                 break;
-            }
             case Action::Y:
                 if (apps_mode) {
                     stream_apps.clear();
@@ -1323,15 +1462,13 @@ void Desktop::handle(Action action) {
                     osk_mode = 0;
                     osk_open = true;
                 } else if (stream_selected == 2) {
-                    stream_fps = (stream_fps == 30) ? 60 : 30;
-                    save_settings();
-                } else if (stream_selected == 3) {
-                    cycle_bitrate(1);
+                    stream_opts_open = true;
+                    stream_selected = 0;
                 } else if (apps_mode) {
-                    int idx = stream_selected - 4;
+                    int idx = stream_selected - 3;
                     if (idx >= 0 && idx < static_cast<int>(stream_apps.size()))
                         launch_stream(stream_apps[idx]);
-                } else if (pair_mode && stream_selected == 4) {
+                } else if (pair_mode && stream_selected == 3) {
                     start_stream_pair(stream_host_ip);
                 } else {
                     int idx = stream_selected - extra;
@@ -1441,6 +1578,7 @@ void Desktop::handle(Action action) {
                 } else if (settings_selected == 11) {
                     settings_menu = false;
                     stream_open = true;
+                    stream_opts_open = false;
                     stream_selected = 0;
                     stream_msg.clear();
                     if (!stream_host_ip.empty()) {

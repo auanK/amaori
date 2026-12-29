@@ -598,21 +598,30 @@ void Renderer::draw_bt(const Desktop& desktop) {
 void Renderer::draw_stream(const Desktop& desktop) {
     const bool pt = desktop.portuguese;
     const auto& colors = theme.palette;
-    const bool pairing = desktop.stream_pair_pid > 0;
-    const bool apps_mode = !pairing && desktop.stream_paired == 2 && !desktop.stream_apps.empty();
-    const bool pair_mode = !pairing && desktop.stream_paired == 1 && !desktop.stream_host_ip.empty();
-    const int extra = pairing ? 4 : (pair_mode ? 5 : 4);
+    static constexpr std::array<const char*, 4> kResLbl = {
+        "640×480", "640×360", "854×480", "1280×720"};
+    static constexpr std::array<const char*, 4> kResFull = {
+        "640×480 (4:3)", "640×360 (16:9 leve)", "854×480 (16:9)", "1280×720 (HD)"};
+    static constexpr std::array<const char*, 3> kCodecLbl = {"h264", "h265", "auto"};
+    static constexpr std::array<const char*, 3> kRemoteLbl = {"auto", "no", "yes"};
+    const int ri = std::clamp(desktop.stream_res, 0, 3);
+    const int ci = std::clamp(desktop.stream_codec, 0, 2);
+    const int mi = std::clamp(desktop.stream_remote, 0, 2);
 
     box(0, 0, width, height, 0, 195);
     box(52, 30, 536, 420, 4);
     box(54, 32, 532, 416, 1);
 
     paint_ui("gamepad-2", 70, 46, colors[4]);
-    text("PC Stream", heading, {96, 40, 180, 28}, theme.foreground);
+    text(desktop.stream_opts_open ? (pt ? "Opções do Stream" : "Stream Options") : "PC Stream",
+         heading, {96, 40, 220, 28}, theme.foreground);
     std::string st;
-    if (desktop.stream_host_ip.empty())
+    if (desktop.stream_opts_open) {
+        st = std::string(kResLbl[ri]) + " · " + std::to_string(desktop.stream_fps) +
+             "fps · " + kCodecLbl[ci];
+    } else if (desktop.stream_host_ip.empty()) {
         st = pt ? "Nenhum PC selecionado" : "No PC selected";
-    else {
+    } else {
         st = desktop.stream_host_name.empty()
                  ? desktop.stream_host_ip
                  : (desktop.stream_host_name + " · " + desktop.stream_host_ip);
@@ -621,11 +630,58 @@ void Renderer::draw_stream(const Desktop& desktop) {
         else if (desktop.stream_paired == 1)
             st += pt ? " · Não pareado" : " · Unpaired";
     }
-    text(st, font, {220, 45, 350, 22}, colors[4], 1);
+    text(st, font, {260, 45, 310, 22}, colors[4], 1);
     box(70, 76, 500, 1, 2);
 
-    const int total = pairing ? 4
-                    : apps_mode ? (4 + static_cast<int>(desktop.stream_apps.size()))
+    if (desktop.stream_opts_open) {
+        struct OptRow { const char* k; std::string v; };
+        const std::array<OptRow, 12> opts = {{
+            {pt ? "Resolução" : "Resolution", kResFull[ri]},
+            {"FPS", std::to_string(desktop.stream_fps) + " fps"},
+            {"Bitrate", std::to_string(desktop.stream_bitrate) + " kbps"},
+            {"Codec", kCodecLbl[ci]},
+            {pt ? "Áudio" : "Audio", desktop.stream_local_audio ? "PC" : "R36H"},
+            {pt ? "Pacote Wi-Fi" : "Packet size",
+             desktop.stream_packetsize == 0 ? "auto" : std::to_string(desktop.stream_packetsize) + " B"},
+            {pt ? "Modo remoto" : "Remote mode", kRemoteLbl[mi]},
+            {pt ? "Preservar configs PC" : "Keep PC settings (nosops)",
+             desktop.stream_nosops ? (pt ? "Sim" : "Yes") : (pt ? "Não" : "No")},
+            {pt ? "Fechar app ao sair" : "Quit app on exit",
+             desktop.stream_quit_after ? (pt ? "Sim" : "Yes") : (pt ? "Não" : "No")},
+            {pt ? "Mouse pelo controle" : "Gamepad mouse emul.",
+             desktop.stream_mouse_emul ? (pt ? "Ligado" : "On") : (pt ? "Desligado" : "Off")},
+            {pt ? "Encerrar app no PC" : "Quit running PC app", "moonlight quit"},
+            {pt ? "Desparear PC atual" : "Unpair current PC",
+             desktop.stream_host_ip.empty() ? "—" : desktop.stream_host_ip},
+        }};
+        const int start = std::max(0, desktop.stream_selected - 8);
+        int row_y = 86;
+        for (int i = start; i < 12 && row_y <= 358; ++i, row_y += 30) {
+            const bool active = i == desktop.stream_selected;
+            if (active)
+                box(70, row_y, 500, 26, 4);
+            text(opts[i].k, caption, {82, row_y - 1, 290, 26},
+                 active ? colors[0] : theme.foreground);
+            text(opts[i].v, font, {374, row_y + 1, 186, 22},
+                 active ? colors[0] : colors[4], 1);
+        }
+        if (!desktop.stream_msg.empty())
+            text(desktop.stream_msg, font, {70, 386, 500, 22}, colors[3], 0);
+        box(70, 412, 500, 1, 2);
+        const std::string hint =
+            std::string("←/→ ") + (pt ? "Ajustar · " : "Adjust · ") +
+            desktop.accept_key() + (pt ? " Alterar/Executar · " : " Toggle/Run · ") +
+            desktop.back_key() + (pt ? " Voltar" : " Back");
+        text(hint, font, {70, 420, 500, 22}, colors[4], 0);
+        return;
+    }
+
+    const bool pairing = desktop.stream_pair_pid > 0;
+    const bool apps_mode = !pairing && desktop.stream_paired == 2 && !desktop.stream_apps.empty();
+    const bool pair_mode = !pairing && desktop.stream_paired == 1 && !desktop.stream_host_ip.empty();
+    const int extra = pairing ? 3 : (pair_mode ? 4 : 3);
+    const int total = pairing ? 3
+                    : apps_mode ? (3 + static_cast<int>(desktop.stream_apps.size()))
                                 : (extra + static_cast<int>(desktop.stream_hosts.size()));
     const int start = pairing ? 0 : std::max(0, desktop.stream_selected - 7);
     int row_y = 86;
@@ -641,15 +697,13 @@ void Renderer::draw_stream(const Desktop& desktop) {
             left = pt ? "Digitar IP do PC" : "Enter PC IP";
             right = desktop.stream_host_ip.empty() ? "—" : desktop.stream_host_ip;
         } else if (i == 2) {
-            left = "FPS";
-            right = std::to_string(desktop.stream_fps) + " fps  (←/→)";
-        } else if (i == 3) {
-            left = "Bitrate";
-            right = std::to_string(desktop.stream_bitrate) + " kbps  (←/→)";
+            left = pt ? "Opções do stream" : "Stream options";
+            right = std::string(kResLbl[ri]) + " · " + std::to_string(desktop.stream_fps) +
+                    "fps · " + std::to_string(desktop.stream_bitrate) + "k";
         } else if (apps_mode) {
-            left = desktop.stream_apps[i - 4];
-            right = pt ? "Iniciar 640×480" : "Launch 640×480";
-        } else if (pair_mode && i == 4) {
+            left = desktop.stream_apps[i - 3];
+            right = std::string(pt ? "Iniciar " : "Launch ") + kResLbl[ri];
+        } else if (pair_mode && i == 3) {
             left = (pt ? "Parear com " : "Pair with ") +
                    (desktop.stream_host_name.empty() ? desktop.stream_host_ip
                                                       : desktop.stream_host_name);
@@ -659,24 +713,24 @@ void Renderer::draw_stream(const Desktop& desktop) {
             left = h.name.empty() ? h.ip : h.name;
             right = h.ip;
         }
-        text(left, caption, {82, row_y - 1, 310, 26},
+        text(left, caption, {82, row_y - 1, 290, 26},
              active ? colors[0] : theme.foreground);
-        text(right, font, {394, row_y + 1, 166, 22},
+        text(right, font, {374, row_y + 1, 186, 22},
              active ? colors[0] : colors[4], 1);
     }
 
     if (pairing) {
-        box(70, 220, 500, 146, 0);
-        box(72, 222, 496, 142, 2);
+        box(70, 200, 500, 156, 0);
+        box(72, 202, 496, 152, 2);
         text(pt ? "No navegador do PC, abra:" : "Open on your PC browser:",
-             caption, {86, 236, 468, 24}, theme.foreground, 0);
+             caption, {86, 218, 468, 24}, theme.foreground, 0);
         text("https://" + desktop.stream_host_ip + ":47990/pin",
-             body, {86, 264, 468, 26}, colors[4], 0);
+             body, {86, 246, 468, 26}, colors[4], 0);
         text(desktop.stream_pin.empty() ? "····" : desktop.stream_pin,
-             display, {86, 300, 468, 40}, theme.foreground, 0);
+             display, {86, 282, 468, 40}, theme.foreground, 0);
         text(pt ? "Aguardando confirmação... (Voltar cancela)"
                 : "Waiting for confirmation... (Back cancels)",
-             font, {86, 342, 468, 20}, colors[3], 0);
+             font, {86, 326, 468, 20}, colors[3], 0);
     } else if (!desktop.stream_msg.empty()) {
         text(desktop.stream_msg, font, {70, 386, 500, 22}, colors[3], 0);
     }
@@ -684,8 +738,7 @@ void Renderer::draw_stream(const Desktop& desktop) {
     box(70, 412, 500, 1, 2);
     const std::string hint = pairing
         ? (desktop.back_key() + std::string(pt ? " Cancelar pareamento" : " Cancel pairing"))
-        : (std::string(desktop.accept_key()) +
-           (pt ? " Selecionar" : " Select") +
+        : (std::string(desktop.accept_key()) + (pt ? " Selecionar · X Opções" : " Select · X Options") +
            (apps_mode ? (pt ? " · Y Trocar PC" : " · Y Switch PC") : "") +
            " · " + desktop.back_key() + (pt ? " Voltar" : " Back"));
     text(hint, font, {70, 420, 500, 22}, colors[4], 0);
