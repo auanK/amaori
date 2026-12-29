@@ -281,6 +281,7 @@ amaori::PowerRequest run(int scale, amaori::Desktop& desktop) {
     long long osd_stamp = 0;
     Uint64 osd_until = 0;
     Uint64 monitor_next = 0;
+    Uint64 stream_next = 0;
     auto last = std::time(nullptr);
     while (desktop.running) {
         const auto ticks = SDL_GetTicks64();
@@ -288,6 +289,11 @@ amaori::PowerRequest run(int scale, amaori::Desktop& desktop) {
             desktop.refresh_monitor();
             monitor_next = ticks + 1000;
             dirty = 3;
+        }
+        if (desktop.stream_pair_pid > 0 && ticks >= stream_next) {
+            if (desktop.poll_stream_pair())
+                dirty = 3;
+            stream_next = ticks + 250;
         }
 #ifndef _WIN32
         {
@@ -364,7 +370,7 @@ amaori::PowerRequest run(int scale, amaori::Desktop& desktop) {
         SDL_Event event;
         int timeout = (dirty > 0 || renderer.scrolling() || desktop.mouse_visible)
                           ? 14
-                          : (desktop.osd_visible || desktop.monitor_open ? 100 : 250);
+                          : (desktop.osd_visible || desktop.monitor_open || desktop.stream_pair_pid > 0 ? 150 : 250);
         if (held != Action::None) {
             int remaining = repeat > ticks ? int(repeat - ticks) : 0;
             timeout = std::min(timeout, remaining);
@@ -569,6 +575,7 @@ amaori::PowerRequest run(int scale, amaori::Desktop& desktop) {
     if (mice_fd >= 0)
         close(mice_fd);
 #endif
+    desktop.stop_stream_pair();
     return desktop.power_request;
 }
 } // namespace

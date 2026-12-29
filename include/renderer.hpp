@@ -66,6 +66,7 @@ private:
     void draw_wifi(const Desktop& desktop);
     void draw_osk(const Desktop& desktop);
     void draw_bt(const Desktop& desktop);
+    void draw_stream(const Desktop& desktop);
     void draw_monitor(const Desktop& desktop);
     void draw_osd(const Desktop& desktop);
     void draw_cursor(const Desktop& desktop);

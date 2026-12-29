@@ -11,6 +11,7 @@
 
 #ifndef _WIN32
 #include <fcntl.h>
+#include <signal.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -80,6 +81,14 @@ void Desktop::load_settings(const std::filesystem::path& file) {
         flip_screen = it->get<bool>();
     if (auto it = data.find("ui_sounds"); it != data.end() && it->is_boolean())
         ui_sounds = it->get<bool>();
+    if (auto it = data.find("stream_host"); it != data.end() && it->is_string())
+        stream_host_ip = it->get<std::string>();
+    if (auto it = data.find("stream_fps"); it != data.end() && it->is_number_integer()) {
+        int v = it->get<int>();
+        stream_fps = (v == 60) ? 60 : 30;
+    }
+    if (auto it = data.find("stream_bitrate"); it != data.end() && it->is_number_integer())
+        stream_bitrate = std::clamp(it->get<int>(), 1000, 20000);
 }
 
 void Desktop::save_settings() const {
@@ -99,7 +108,10 @@ void Desktop::save_settings() const {
                         {"portuguese", portuguese},
                         {"wallpaper", wallpaper},
                         {"flip_screen", flip_screen},
-                        {"ui_sounds", ui_sounds}};
+                        {"ui_sounds", ui_sounds},
+                        {"stream_host", stream_host_ip},
+                        {"stream_fps", stream_fps},
+                        {"stream_bitrate", stream_bitrate}};
     output << data.dump(4) << '\n';
     output.close();
     if (!output)
@@ -217,6 +229,66 @@ std::string escape_wpa(const std::string& s) {
     }
     return out;
 }
+
+bool is_safe_host(const std::string& s) {
+    if (s.empty() || s.size() > 64)
+        return false;
+    for (char c : s) {
+        if (!std::isalnum(static_cast<unsigned char>(c)) &&
+            c != '.' && c != '-' && c != ':')
+            return false;
+    }
+    return true;
+}
+
+std::string to_lower(std::string s) {
+    for (char& c : s)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+std::pair<int, std::string> run_argv_capture(std::initializer_list<const char*> args) {
+    int pfd[2]{-1, -1};
+    if (pipe(pfd) != 0)
+        return {-1, {}};
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(pfd[0]);
+        dup2(pfd[1], STDOUT_FILENO);
+        dup2(pfd[1], STDERR_FILENO);
+        close(pfd[1]);
+        std::vector<char*> argv;
+        for (const char* a : args)
+            argv.push_back(const_cast<char*>(a));
+        argv.push_back(nullptr);
+        execvp(argv[0], argv.data());
+        _exit(127);
+    }
+    close(pfd[1]);
+    std::string out;
+    char buf[256];
+    ssize_t n;
+    while ((n = read(pfd[0], buf, sizeof(buf))) > 0)
+        out.append(buf, static_cast<size_t>(n));
+    close(pfd[0]);
+    int st = 0;
+    waitpid(pid, &st, 0);
+    return {WIFEXITED(st) ? WEXITSTATUS(st) : -1, std::move(out)};
+}
+
+std::string fetch_sunshine_name(const std::string& ip) {
+    if (!is_safe_host(ip))
+        return {};
+    auto [rc, out] = run_argv_capture({
+        "/usr/bin/perl", "-MIO::Socket::INET", "-e",
+        "my $s=IO::Socket::INET->new(PeerAddr=>$ARGV[0],PeerPort=>47989,Timeout=>1) or exit 1;"
+        "print $s \"GET /serverinfo HTTP/1.0\\r\\nHost: $ARGV[0]\\r\\n\\r\\n\";"
+        "local $/; my $r=<$s>; print $1 if defined($r) && $r=~/<hostname>([^<]+)/;",
+        ip.c_str()});
+    return rc == 0 ? trim(out) : std::string{};
+}
+
+constexpr const char* kStreamPairLog = "/tmp/ml-pair.log";
 #endif
 
 constexpr std::array<std::array<std::array<char, 10>, 4>, 3> osk_pages = {{
@@ -486,6 +558,301 @@ void Desktop::remove_bt_device(int idx) {
 #endif
 }
 
+void Desktop::scan_stream_hosts() {
+#ifndef _WIN32
+    stream_hosts.clear();
+    stream_apps.clear();
+    stream_paired = 0;
+    stream_selected = 0;
+    // Sweep active LAN /24 subnets + USB RNDIS 10.42.0.1 on TCP 47989 (no avahi needed).
+    static constexpr const char* kSweep =
+        "use IO::Socket::INET; use IO::Select; use Socket;"
+        "my @ips=('10.42.0.1'); my %seen=('10.42.0.1'=>1);"
+        "for(`ip -4 -o addr show 2>/dev/null`){"
+        "  next if /\\blo\\b/;"
+        "  if(/inet (\\d+\\.\\d+\\.\\d+)\\.(\\d+)/ && $1 ne '127.0.0'){"
+        "    for my $h (1..254){ my $ip=\"$1.$h\"; next if $seen{$ip}++; push @ips,$ip; }"
+        "  }"
+        "}"
+        "my @found;"
+        "while(@ips){"
+        "  my @batch=splice(@ips,0,64); my $sel=IO::Select->new(); my %map;"
+        "  for my $ip (@batch){"
+        "    my $s=IO::Socket::INET->new(PeerAddr=>$ip,PeerPort=>47989,Proto=>'tcp',Blocking=>0);"
+        "    if($s){ $sel->add($s); $map{$s}=$ip; }"
+        "  }"
+        "  my $end=time()+1;"
+        "  while($sel->count()){"
+        "    my @w=$sel->can_write(0.3);"
+        "    last unless @w;"
+        "    for my $s (@w){"
+        "      $sel->remove($s);"
+        "      my $err=unpack('i', getsockopt($s,SOL_SOCKET,SO_ERROR)||pack('i',1));"
+        "      push @found,$map{$s} if $err==0;"
+        "      close $s;"
+        "    }"
+        "  }"
+        "  close $_ for $sel->handles();"
+        "}"
+        "for my $ip (@found){"
+        "  my $name='';"
+        "  if(my $s=IO::Socket::INET->new(PeerAddr=>$ip,PeerPort=>47989,Timeout=>1)){"
+        "    print $s \"GET /serverinfo HTTP/1.0\\r\\nHost: $ip\\r\\n\\r\\n\";"
+        "    local $/; my $r=<$s>; $name=$1 if defined($r) && $r=~/<hostname>([^<]+)/; close $s;"
+        "  }"
+        "  print \"$ip\\t$name\\n\";"
+        "}";
+    auto [rc, out] = run_argv_capture({"/usr/bin/perl", "-e", kSweep});
+    (void)rc;
+    std::istringstream ss(out);
+    std::string line;
+    while (std::getline(ss, line)) {
+        line = trim(line);
+        if (line.empty())
+            continue;
+        auto tab = line.find('\t');
+        std::string ip = trim(tab == std::string::npos ? line : line.substr(0, tab));
+        std::string name = tab == std::string::npos ? "" : trim(line.substr(tab + 1));
+        if (is_safe_host(ip))
+            stream_hosts.push_back({ip, name});
+    }
+    if (!stream_host_ip.empty()) {
+        bool seen = false;
+        for (const auto& h : stream_hosts)
+            if (h.ip == stream_host_ip) { seen = true; break; }
+        if (!seen)
+            stream_hosts.push_back({stream_host_ip, stream_host_name});
+    }
+    stream_msg = stream_hosts.empty()
+                     ? (portuguese ? "Nenhum PC com Sunshine encontrado." : "No Sunshine PC found.")
+                     : (std::to_string(stream_hosts.size()) +
+                        (portuguese ? " PC(s) encontrado(s)." : " PC(s) found."));
+#endif
+}
+
+void Desktop::check_stream_host(const std::string& raw_ip) {
+#ifndef _WIN32
+    std::string ip = trim(raw_ip);
+    if (!is_safe_host(ip)) {
+        stream_msg = portuguese ? "IP inválido." : "Invalid IP.";
+        return;
+    }
+    stream_host_ip = ip;
+    stream_apps.clear();
+    stream_paired = 0;
+    stream_selected = 0;
+    save_settings();
+
+    std::string name = fetch_sunshine_name(ip);
+    if (name.empty()) {
+        // Double-check port reachability before giving up
+        auto [prc, pout] = run_argv_capture({
+            "/usr/bin/perl", "-MIO::Socket::INET", "-e",
+            "my $s=IO::Socket::INET->new(PeerAddr=>$ARGV[0],PeerPort=>47989,Timeout=>1); exit($s?0:1);",
+            ip.c_str()});
+        (void)pout;
+        if (prc != 0) {
+            stream_msg = (portuguese ? "PC inacessível: " : "Host unreachable: ") + ip;
+            return;
+        }
+    } else {
+        stream_host_name = name;
+    }
+    bool found = false;
+    for (auto& h : stream_hosts) {
+        if (h.ip == ip) {
+            if (!name.empty()) h.name = name;
+            found = true;
+            break;
+        }
+    }
+    if (!found)
+        stream_hosts.push_back({ip, name});
+
+    std::filesystem::path keys = root / "apps" / "moonlight" / "keys";
+    std::error_code ec;
+    std::filesystem::create_directories(keys, ec);
+    auto [rc, out] = run_argv_capture({
+        "/usr/bin/timeout", "5", "/usr/local/bin/moonlight",
+        "list", "-keydir", keys.c_str(), ip.c_str()});
+    std::string low = to_lower(out);
+    if (low.find("must pair") != std::string::npos) {
+        stream_paired = 1;
+        stream_msg = portuguese ? "Não pareado. Selecione Parear abaixo."
+                                : "Not paired. Select Pair below.";
+        return;
+    }
+    if (rc != 0 || low.find("can't connect") != std::string::npos ||
+        low.find("failed") != std::string::npos) {
+        stream_paired = 0;
+        stream_msg = portuguese ? "Erro ao listar apps do Sunshine."
+                                : "Failed to list Sunshine apps.";
+        return;
+    }
+    std::istringstream ss(out);
+    std::string line;
+    while (std::getline(ss, line)) {
+        line = trim(line);
+        size_t i = 0;
+        while (i < line.size() && std::isdigit(static_cast<unsigned char>(line[i])))
+            ++i;
+        if (i > 0 && i + 1 < line.size() && line[i] == '.' && line[i + 1] == ' ') {
+            std::string app = trim(line.substr(i + 2));
+            if (!app.empty())
+                stream_apps.push_back(std::move(app));
+        }
+    }
+    if (stream_apps.empty()) {
+        stream_paired = 1;
+        stream_msg = portuguese ? "Nenhum app retornado. Tente parear."
+                                : "No apps returned. Try pairing.";
+    } else {
+        stream_paired = 2;
+        stream_msg = portuguese ? "Pareado! Escolha um app."
+                                : "Paired! Choose an app.";
+    }
+#else
+    (void)raw_ip;
+#endif
+}
+
+void Desktop::stop_stream_pair() {
+#ifndef _WIN32
+    if (stream_pair_pid > 0) {
+        kill(static_cast<pid_t>(stream_pair_pid), SIGTERM);
+        int st = 0;
+        for (int i = 0; i < 10; ++i) {
+            if (waitpid(static_cast<pid_t>(stream_pair_pid), &st, WNOHANG) != 0)
+                break;
+            usleep(20000);
+        }
+        waitpid(static_cast<pid_t>(stream_pair_pid), &st, WNOHANG);
+        stream_pair_pid = -1;
+    }
+    stream_pin.clear();
+#endif
+}
+
+void Desktop::start_stream_pair(const std::string& raw_ip) {
+#ifndef _WIN32
+    std::string ip = trim(raw_ip);
+    if (!is_safe_host(ip))
+        return;
+    stop_stream_pair();
+    unlink(kStreamPairLog);
+    std::filesystem::path keys = root / "apps" / "moonlight" / "keys";
+    std::error_code ec;
+    std::filesystem::create_directories(keys, ec);
+    pid_t pid = fork();
+    if (pid == 0) {
+        int fd = open(kStreamPairLog, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) {
+            dup2(fd, STDOUT_FILENO);
+            dup2(fd, STDERR_FILENO);
+            close(fd);
+        }
+        execl("/usr/bin/stdbuf", "stdbuf", "-o0", "-e0",
+              "/usr/local/bin/moonlight", "pair",
+              "-keydir", keys.c_str(), ip.c_str(), nullptr);
+        _exit(127);
+    }
+    if (pid > 0) {
+        stream_pair_pid = static_cast<int>(pid);
+        stream_pin.clear();
+        stream_msg = portuguese ? "Iniciando pareamento..." : "Starting pairing...";
+        // Wait briefly so the 4-digit PIN is visible immediately
+        for (int i = 0; i < 10; ++i) {
+            usleep(150000);
+            poll_stream_pair();
+            if (!stream_pin.empty() || stream_pair_pid <= 0)
+                break;
+        }
+    }
+#else
+    (void)raw_ip;
+#endif
+}
+
+bool Desktop::poll_stream_pair() {
+#ifndef _WIN32
+    if (stream_pair_pid <= 0)
+        return false;
+    bool changed = false;
+    std::string content;
+    if (std::ifstream f(kStreamPairLog); f) {
+        content.assign(std::istreambuf_iterator<char>(f),
+                       std::istreambuf_iterator<char>());
+    }
+    if (stream_pin.empty() && !content.empty()) {
+        auto pos = content.find("PIN");
+        if (pos != std::string::npos) {
+            auto colon = content.find(':', pos);
+            if (colon != std::string::npos) {
+                std::string digits;
+                for (size_t i = colon + 1; i < content.size() && digits.size() < 4; ++i) {
+                    if (std::isdigit(static_cast<unsigned char>(content[i])))
+                        digits.push_back(content[i]);
+                    else if (!digits.empty())
+                        break;
+                }
+                if (digits.size() == 4) {
+                    stream_pin = digits;
+                    stream_msg = (portuguese ? "Digite o PIN em https://"
+                                             : "Enter PIN at https://") +
+                                 stream_host_ip + ":47990/pin";
+                    changed = true;
+                }
+            }
+        }
+    }
+    int st = 0;
+    pid_t res = waitpid(static_cast<pid_t>(stream_pair_pid), &st, WNOHANG);
+    if (res > 0) {
+        stream_pair_pid = -1;
+        changed = true;
+        int rc = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+        if (rc == 0) {
+            stream_pin.clear();
+            check_stream_host(stream_host_ip);
+        } else {
+            stream_pin.clear();
+            std::string low = to_lower(content);
+            if (low.find("already exists") != std::string::npos)
+                stream_msg = portuguese ? "Sessão aberta no PC. Aguarde 10s e tente."
+                                        : "Pairing session open on PC. Retry in 10s.";
+            else
+                stream_msg = portuguese ? "Pareamento cancelado ou falhou."
+                                        : "Pairing failed or cancelled.";
+        }
+    }
+    return changed;
+#else
+    return false;
+#endif
+}
+
+void Desktop::launch_stream(const std::string& app) {
+    if (!is_safe_host(stream_host_ip))
+        return;
+    std::error_code ec;
+    auto dir = root / "apps" / "moonlight";
+    std::filesystem::create_directories(dir, ec);
+    auto write_val = [&](const char* name, const std::string& val) {
+        std::ofstream out(dir / name, std::ios::trunc);
+        if (out)
+            out << val << '\n';
+    };
+    write_val("host.txt", stream_host_ip);
+    write_val("app.txt", app);
+    write_val("fps.txt", std::to_string(stream_fps));
+    write_val("bitrate.txt", std::to_string(stream_bitrate));
+    save_settings();
+    launch_target = dir / "launch.sh";
+    launch_arg.clear();
+    power_request = PowerRequest::Launch;
+    running = false;
+}
+
 void Desktop::refresh_monitor() {
     auto& m = monitor;
     // CPU utilization from /proc/stat deltas
@@ -751,12 +1118,21 @@ void Desktop::handle(Action action) {
         wifi_open = false;
         osk_open = false;
         bt_open = false;
+        stream_open = false;
+        stop_stream_pair();
         monitor_open = false;
         power_menu = true;
         power_selected = 0;
         return;
     }
     if (osk_open) {
+        auto commit = [&]() {
+            osk_open = false;
+            if (osk_purpose == 1)
+                check_stream_host(osk_text);
+            else
+                connect_wifi(osk_target_ssid, osk_text, true);
+        };
         switch (action) {
             case Action::Up:
                 osk_row = (osk_row + 4) % 5;
@@ -781,8 +1157,7 @@ void Desktop::handle(Action action) {
                 osk_mode = (osk_mode + 1) % 3;
                 break;
             case Action::Start:
-                osk_open = false;
-                connect_wifi(osk_target_ssid, osk_text, true);
+                commit();
                 break;
             case Action::Accept:
                 if (osk_row < 4) {
@@ -799,8 +1174,7 @@ void Desktop::handle(Action action) {
                         if (!osk_text.empty())
                             osk_text.pop_back();
                     } else {
-                        osk_open = false;
-                        connect_wifi(osk_target_ssid, osk_text, true);
+                        commit();
                     }
                 }
                 break;
@@ -834,6 +1208,7 @@ void Desktop::handle(Action action) {
                     if (idx >= 0 && idx < static_cast<int>(wifi_nets.size())) {
                         const auto& net = wifi_nets[idx];
                         if (net.secured) {
+                            osk_purpose = 0;
                             osk_target_ssid = net.ssid;
                             osk_text.clear();
                             osk_row = 1;
@@ -880,6 +1255,95 @@ void Desktop::handle(Action action) {
         }
         return;
     }
+    if (stream_open) {
+        const bool pairing = stream_pair_pid > 0;
+        const bool apps_mode = !pairing && stream_paired == 2 && !stream_apps.empty();
+        const bool pair_mode = !pairing && stream_paired == 1 && !stream_host_ip.empty();
+        const int extra = pairing ? 4 : (pair_mode ? 5 : 4);
+        const int count = pairing ? 4
+                        : apps_mode ? (4 + static_cast<int>(stream_apps.size()))
+                                    : (extra + static_cast<int>(stream_hosts.size()));
+        if (stream_selected >= count)
+            stream_selected = 0;
+        auto cycle_bitrate = [&](int dir) {
+            constexpr std::array<int, 4> brs = {2500, 3500, 5000, 8000};
+            int idx = 1;
+            for (int i = 0; i < 4; ++i)
+                if (brs[i] == stream_bitrate) idx = i;
+            stream_bitrate = brs[(idx + 4 + dir) % 4];
+            save_settings();
+        };
+        switch (action) {
+            case Action::Up:
+                stream_selected = (stream_selected + count - 1) % count;
+                break;
+            case Action::Down:
+                stream_selected = (stream_selected + 1) % count;
+                break;
+            case Action::Left:
+            case Action::Right: {
+                int dir = (action == Action::Right) ? 1 : -1;
+                if (stream_selected == 2) {
+                    stream_fps = (stream_fps == 30) ? 60 : 30;
+                    save_settings();
+                } else if (stream_selected == 3) {
+                    cycle_bitrate(dir);
+                }
+                break;
+            }
+            case Action::Y:
+                if (apps_mode) {
+                    stream_apps.clear();
+                    stream_paired = 0;
+                    stream_selected = 0;
+                    stream_msg.clear();
+                }
+                break;
+            case Action::Back:
+                if (pairing) {
+                    stop_stream_pair();
+                    stream_msg = portuguese ? "Pareamento cancelado." : "Pairing cancelled.";
+                } else {
+                    stream_open = false;
+                    settings_menu = true;
+                    refresh_system_info();
+                }
+                break;
+            case Action::Accept:
+                if (pairing) {
+                    poll_stream_pair();
+                } else if (stream_selected == 0) {
+                    scan_stream_hosts();
+                } else if (stream_selected == 1) {
+                    osk_purpose = 1;
+                    osk_target_ssid = portuguese ? "IP do PC (Sunshine)" : "PC IP (Sunshine)";
+                    osk_text = stream_host_ip;
+                    osk_row = 0;
+                    osk_col = 0;
+                    osk_mode = 0;
+                    osk_open = true;
+                } else if (stream_selected == 2) {
+                    stream_fps = (stream_fps == 30) ? 60 : 30;
+                    save_settings();
+                } else if (stream_selected == 3) {
+                    cycle_bitrate(1);
+                } else if (apps_mode) {
+                    int idx = stream_selected - 4;
+                    if (idx >= 0 && idx < static_cast<int>(stream_apps.size()))
+                        launch_stream(stream_apps[idx]);
+                } else if (pair_mode && stream_selected == 4) {
+                    start_stream_pair(stream_host_ip);
+                } else {
+                    int idx = stream_selected - extra;
+                    if (idx >= 0 && idx < static_cast<int>(stream_hosts.size()))
+                        check_stream_host(stream_hosts[idx].ip);
+                }
+                break;
+            default:
+                break;
+        }
+        return;
+    }
     if (monitor_open) {
         if (action == Action::Back) {
             monitor_open = false;
@@ -889,7 +1353,7 @@ void Desktop::handle(Action action) {
         return;
     }
     if (settings_menu) {
-        constexpr int count = 12;
+        constexpr int count = 13;
         switch (action) {
             case Action::Up:
                 settings_selected = (settings_selected + count - 1) % count;
@@ -975,6 +1439,19 @@ void Desktop::handle(Action action) {
                     bt_msg.clear();
                     refresh_wifi_status();
                 } else if (settings_selected == 11) {
+                    settings_menu = false;
+                    stream_open = true;
+                    stream_selected = 0;
+                    stream_msg.clear();
+                    if (!stream_host_ip.empty()) {
+                        bool seen = false;
+                        for (const auto& h : stream_hosts)
+                            if (h.ip == stream_host_ip) { seen = true; break; }
+                        if (!seen)
+                            stream_hosts.push_back({stream_host_ip, stream_host_name});
+                        check_stream_host(stream_host_ip);
+                    }
+                } else if (settings_selected == 12) {
                     settings_menu = false;
                     monitor_open = true;
                     refresh_monitor();

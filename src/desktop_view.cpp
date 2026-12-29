@@ -110,6 +110,7 @@ void Renderer::load_desktop() {
                       "usb",
                       "wifi",
                       "bluetooth",
+                      "gamepad-2",
                       "activity",
                       "power",
                       "rotate-cw",
@@ -364,6 +365,11 @@ void Renderer::draw_settings(const Desktop& desktop) {
     const std::string bt_val =
         desktop.sys_bt_present ? (pt ? "Ligado" : "Ready")
                                : (pt ? "Sem adaptador" : "No adapter");
+    const std::string stream_val =
+        !desktop.stream_host_ip.empty()
+            ? (desktop.stream_host_name.empty() ? desktop.stream_host_ip
+                                                : desktop.stream_host_name)
+            : (pt ? "Configurar" : "Setup");
 
     struct Row {
         const char* icon;
@@ -371,7 +377,7 @@ void Renderer::draw_settings(const Desktop& desktop) {
         std::string value;
         bool chevron;
     };
-    const std::array<Row, 12> rows = {{
+    const std::array<Row, 13> rows = {{
         {"palette",   pt ? "Tema" : "Theme", theme.name, false},
         {"image",     "Wallpaper", wp_val, true},
         {"globe",     pt ? "Idioma" : "Language", pt ? "Português (BR)" : "English", false},
@@ -383,26 +389,27 @@ void Renderer::draw_settings(const Desktop& desktop) {
         {desktop.ui_sounds ? "volume-2" : "volume-x", pt ? "Sons da UI" : "UI Sounds", desktop.ui_sounds ? (pt ? "Ligado" : "On") : (pt ? "Desligado" : "Off"), false},
         {"wifi",      "Wi-Fi", wifi_val, true},
         {"bluetooth", "Bluetooth", bt_val, true},
+        {"gamepad-2", "PC Stream", stream_val, true},
         {"activity",  pt ? "Monitor do Sistema" : "System Monitor", pt ? "Ao vivo" : "Live", true},
     }};
-    for (int i = 0; i < 12; ++i) {
-        const int y = 65 + i * 29;
+    for (int i = 0; i < 13; ++i) {
+        const int y = 65 + i * 27;
         const bool active = i == desktop.settings_selected;
         if (active)
-            box(86, y, 468, 26, 4);
-        paint_ui(rows[i].icon, 96, y + 4, active ? colors[0] : colors[4]);
+            box(86, y, 468, 24, 4);
+        paint_ui(rows[i].icon, 96, y + 3, active ? colors[0] : colors[4]);
         text(rows[i].name,
              caption,
-             {122, y - 2, 200, 26},
+             {122, y - 3, 200, 24},
              active ? colors[0] : theme.foreground);
         const int val_w = rows[i].chevron ? 200 : 220;
         text(rows[i].value,
              caption,
-             {324, y - 2, val_w, 26},
+             {324, y - 3, val_w, 24},
              active ? colors[0] : colors[4],
              1);
         if (rows[i].chevron)
-            paint_ui("chevron-right", 530, y + 4, active ? colors[0] : colors[4]);
+            paint_ui("chevron-right", 530, y + 3, active ? colors[0] : colors[4]);
     }
 
     box(86, 420, 468, 1, 2);
@@ -496,10 +503,14 @@ void Renderer::draw_osk(const Desktop& desktop) {
     box(46, 62, 548, 356, 4);
     box(48, 64, 544, 352, 1);
 
-    text((pt ? "Senha: " : "Password: ") + desktop.osk_target_ssid,
+    const bool is_ip = desktop.osk_purpose == 1;
+    text(is_ip ? desktop.osk_target_ssid
+               : ((pt ? "Senha: " : "Password: ") + desktop.osk_target_ssid),
          heading, {68, 76, 504, 28}, theme.foreground);
     box(68, 112, 504, 38, 0);
-    text(desktop.osk_text.empty() ? (pt ? "(digite a senha)" : "(type password)") : desktop.osk_text,
+    const std::string ph = is_ip ? "192.168.1.x"
+                                 : (pt ? "(digite a senha)" : "(type password)");
+    text(desktop.osk_text.empty() ? ph : desktop.osk_text,
          body, {80, 118, 480, 26},
          desktop.osk_text.empty() ? colors[3] : theme.foreground);
 
@@ -581,6 +592,102 @@ void Renderer::draw_bt(const Desktop& desktop) {
     const std::string hint =
         std::string(desktop.accept_key()) + (pt ? " Parear/Conectar · Y Remover · " : " Pair/Connect · Y Remove · ") +
         desktop.back_key() + (pt ? " Voltar" : " Back");
+    text(hint, font, {70, 420, 500, 22}, colors[4], 0);
+}
+
+void Renderer::draw_stream(const Desktop& desktop) {
+    const bool pt = desktop.portuguese;
+    const auto& colors = theme.palette;
+    const bool pairing = desktop.stream_pair_pid > 0;
+    const bool apps_mode = !pairing && desktop.stream_paired == 2 && !desktop.stream_apps.empty();
+    const bool pair_mode = !pairing && desktop.stream_paired == 1 && !desktop.stream_host_ip.empty();
+    const int extra = pairing ? 4 : (pair_mode ? 5 : 4);
+
+    box(0, 0, width, height, 0, 195);
+    box(52, 30, 536, 420, 4);
+    box(54, 32, 532, 416, 1);
+
+    paint_ui("gamepad-2", 70, 46, colors[4]);
+    text("PC Stream", heading, {96, 40, 180, 28}, theme.foreground);
+    std::string st;
+    if (desktop.stream_host_ip.empty())
+        st = pt ? "Nenhum PC selecionado" : "No PC selected";
+    else {
+        st = desktop.stream_host_name.empty()
+                 ? desktop.stream_host_ip
+                 : (desktop.stream_host_name + " · " + desktop.stream_host_ip);
+        if (desktop.stream_paired == 2)
+            st += pt ? " · Pareado" : " · Paired";
+        else if (desktop.stream_paired == 1)
+            st += pt ? " · Não pareado" : " · Unpaired";
+    }
+    text(st, font, {220, 45, 350, 22}, colors[4], 1);
+    box(70, 76, 500, 1, 2);
+
+    const int total = pairing ? 4
+                    : apps_mode ? (4 + static_cast<int>(desktop.stream_apps.size()))
+                                : (extra + static_cast<int>(desktop.stream_hosts.size()));
+    const int start = pairing ? 0 : std::max(0, desktop.stream_selected - 7);
+    int row_y = 86;
+    for (int i = start; i < total && row_y <= 358; ++i, row_y += 30) {
+        const bool active = !pairing && i == desktop.stream_selected;
+        if (active)
+            box(70, row_y, 500, 26, 4);
+        std::string left, right;
+        if (i == 0) {
+            left = pt ? "Buscar PCs na rede" : "Scan PCs on LAN";
+            right = "Sunshine :47989";
+        } else if (i == 1) {
+            left = pt ? "Digitar IP do PC" : "Enter PC IP";
+            right = desktop.stream_host_ip.empty() ? "—" : desktop.stream_host_ip;
+        } else if (i == 2) {
+            left = "FPS";
+            right = std::to_string(desktop.stream_fps) + " fps  (←/→)";
+        } else if (i == 3) {
+            left = "Bitrate";
+            right = std::to_string(desktop.stream_bitrate) + " kbps  (←/→)";
+        } else if (apps_mode) {
+            left = desktop.stream_apps[i - 4];
+            right = pt ? "Iniciar 640×480" : "Launch 640×480";
+        } else if (pair_mode && i == 4) {
+            left = (pt ? "Parear com " : "Pair with ") +
+                   (desktop.stream_host_name.empty() ? desktop.stream_host_ip
+                                                      : desktop.stream_host_name);
+            right = pt ? "Gerar PIN" : "Get PIN";
+        } else {
+            const auto& h = desktop.stream_hosts[i - extra];
+            left = h.name.empty() ? h.ip : h.name;
+            right = h.ip;
+        }
+        text(left, caption, {82, row_y - 1, 310, 26},
+             active ? colors[0] : theme.foreground);
+        text(right, font, {394, row_y + 1, 166, 22},
+             active ? colors[0] : colors[4], 1);
+    }
+
+    if (pairing) {
+        box(70, 220, 500, 146, 0);
+        box(72, 222, 496, 142, 2);
+        text(pt ? "No navegador do PC, abra:" : "Open on your PC browser:",
+             caption, {86, 236, 468, 24}, theme.foreground, 0);
+        text("https://" + desktop.stream_host_ip + ":47990/pin",
+             body, {86, 264, 468, 26}, colors[4], 0);
+        text(desktop.stream_pin.empty() ? "····" : desktop.stream_pin,
+             display, {86, 300, 468, 40}, theme.foreground, 0);
+        text(pt ? "Aguardando confirmação... (Voltar cancela)"
+                : "Waiting for confirmation... (Back cancels)",
+             font, {86, 342, 468, 20}, colors[3], 0);
+    } else if (!desktop.stream_msg.empty()) {
+        text(desktop.stream_msg, font, {70, 386, 500, 22}, colors[3], 0);
+    }
+
+    box(70, 412, 500, 1, 2);
+    const std::string hint = pairing
+        ? (desktop.back_key() + std::string(pt ? " Cancelar pareamento" : " Cancel pairing"))
+        : (std::string(desktop.accept_key()) +
+           (pt ? " Selecionar" : " Select") +
+           (apps_mode ? (pt ? " · Y Trocar PC" : " · Y Switch PC") : "") +
+           " · " + desktop.back_key() + (pt ? " Voltar" : " Back"));
     text(hint, font, {70, 420, 500, 22}, colors[4], 0);
 }
 

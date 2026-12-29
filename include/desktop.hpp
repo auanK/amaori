@@ -94,6 +94,11 @@ struct BtDevice {
     bool connected = false;
 };
 
+struct StreamHost {
+    std::string ip;
+    std::string name;
+};
+
 struct MonitorData {
     int cpu_total = 0;
     std::array<int, 4> cpu_core{0, 0, 0, 0};
@@ -144,6 +149,7 @@ struct Desktop {
     int wifi_selected = 0;
     std::string wifi_msg;
     bool osk_open = false;
+    int osk_purpose = 0; // 0: wifi password, 1: stream host IP
     std::string osk_target_ssid;
     std::string osk_text;
     int osk_row = 0;
@@ -153,6 +159,18 @@ struct Desktop {
     std::vector<BtDevice> bt_devices;
     int bt_selected = 0;
     std::string bt_msg;
+    bool stream_open = false;
+    std::vector<StreamHost> stream_hosts;
+    std::vector<std::string> stream_apps;
+    int stream_selected = 0;
+    std::string stream_host_ip;
+    std::string stream_host_name;
+    int stream_paired = 0; // 0: unknown/offline, 1: unpaired, 2: paired
+    std::string stream_pin;
+    int stream_pair_pid = -1;
+    int stream_fps = 30;
+    int stream_bitrate = 3500;
+    std::string stream_msg;
     bool flip_screen = false;
     bool ui_sounds = true;
     std::string wallpaper;
@@ -195,6 +213,12 @@ struct Desktop {
     void scan_bt();
     void toggle_bt_device(int idx);
     void remove_bt_device(int idx);
+    void scan_stream_hosts();
+    void check_stream_host(const std::string& ip);
+    void start_stream_pair(const std::string& ip);
+    void stop_stream_pair();
+    bool poll_stream_pair();
+    void launch_stream(const std::string& app);
     Library& shelf() {
         return collections.at(shortcut);
     }
