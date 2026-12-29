@@ -689,14 +689,18 @@ void Renderer::draw_monitor(const Desktop& desktop) {
 void Renderer::draw_osd(const Desktop& desktop) {
     const bool pt = desktop.portuguese;
     const auto& colors = theme.palette;
+    const bool is_shot = desktop.osd_kind == "SHOT";
     const bool is_bri = desktop.osd_kind == "BRI";
     const int pct = std::clamp(desktop.osd_value, 0, 100);
-    const std::string title = is_bri ? (pt ? "Brilho" : "Brightness") : "Volume";
-    const char* ic = is_bri ? "sun" : (pct == 0 ? "volume-x" : "volume-2");
+    const std::string label = is_shot
+        ? (pt ? "Print salvo!" : "Screenshot saved!")
+        : ((is_bri ? (pt ? "Brilho" : "Brightness") : "Volume") +
+           std::string("  ") + std::to_string(pct) + "%");
+    const char* ic = is_shot ? "image" : (is_bri ? "sun" : (pct == 0 ? "volume-x" : "volume-2"));
     box(188, 34, 264, 44, 4);
     box(190, 36, 260, 40, 1);
     paint_ui(ic, 202, 47, colors[4]);
-    text(title + "  " + std::to_string(pct) + "%",
+    text(label,
          font,
          {228, 39, 210, 20},
          theme.foreground);
